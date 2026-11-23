@@ -356,3 +356,360 @@ func TestRouterConcurrentPortChanges(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// expectAppNPDU waits for an NPDU carrying an APDU, skipping network messages.
+func expectAppNPDU(t *testing.T, c npduCapture) *NPDU {
+	t.Helper()
+	deadline := time.After(time.Second)
+	for {
+		select {
+		case n := <-c:
+			if !n.IsNetworkMessage() {
+				return n
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for an APDU")
+			return nil
+		}
+	}
+}
+
+func expectNoAppNPDU(t *testing.T, c npduCapture) {
+	t.Helper()
+	deadline := time.After(100 * time.Millisecond)
+	for {
+		select {
+		case n := <-c:
+			if !n.IsNetworkMessage() {
+				t.Fatalf("unexpected APDU: %v", n)
+			}
+		case <-deadline:
+			return
+		}
+	}
+}
+
+// appNPDU builds an NPDU with an APDU for dest, optionally with a source.
+func appNPDU(dest, source *bacnet.BACnetAddress) *NPDU {
+	n := NewNPDU().SetDest(dest).SetSource(source)
+	n.data = []byte{0x10, 0x08} // Who-Is
+	return n
+}
+
+func addr(network bacnet.NetworkNumber, mac ...byte) *bacnet.BACnetAddress {
+	m := linklayer.VirtualMAC(mac)
+	return &bacnet.BACnetAddress{Network: network, Mac: &m}
+}
+
+func sameAddr(a *bacnet.BACnetAddress, network bacnet.NetworkNumber, mac ...byte) bool {
+	return a != nil && a.Network == network && a.Mac != nil && bytes.Equal(a.Mac.GetBytes(), mac)
+}
+
+func startedRouter(t *testing.T, nets ...*testNet) *RouterNetworkEntity {
+	t.Helper()
+	r := newTestRouter(t, nets...)
+	r.Start()
+	for _, n := range nets {
+		drain(n.rx)
+	}
+	return r
+}
+
+func TestRouterSourceAddress(t *testing.T) {
+	a, b := newTestNet(t, 1, 10), newTestNet(t, 2, 20)
+	startedRouter(t, a, b)
+
+	t.Run("added for a sender on a connected network", func(t *testing.T) {
+		a.send(t, appNPDU(addr(20, 0x01), nil))
+		if n := expectAppNPDU(t, b.rx); !sameAddr(n.Source, 10, 0x01) {
+			t.Errorf("SNET/SADR = %v, want 10/01", n.Source)
+		}
+	})
+	t.Run("kept when already present", func(t *testing.T) {
+		a.send(t, appNPDU(addr(20, 0x01), addr(5, 0x09)))
+		if n := expectAppNPDU(t, b.rx); !sameAddr(n.Source, 5, 0x09) {
+			t.Errorf("SNET/SADR = %v, want 5/09 from the originator", n.Source)
+		}
+	})
+	t.Run("global broadcast from a remote network", func(t *testing.T) {
+		a.send(t, appNPDU(&bacnet.BACnetAddress{Network: bacnet.BroadcastDNET}, addr(5, 0x09)))
+		if n := expectAppNPDU(t, b.rx); !sameAddr(n.Source, 5, 0x09) {
+			t.Errorf("SNET/SADR = %v, want 5/09", n.Source)
+		}
+		// Network 5 is not a port: the broadcast must still not be sent back
+		// on the port it arrived on.
+		expectNoAppNPDU(t, a.rx)
+	})
+}
+
+func TestRouterUnknownNetworkSearchesRoute(t *testing.T) {
+	a, b := newTestNet(t, 1, 10), newTestNet(t, 2, 20)
+	r := startedRouter(t, a, b)
+
+	// No route to 777: the NPDU is rejected right away, not held.
+	a.send(t, appNPDU(addr(777, 0x42), nil))
+	rej := expectNetMsg(t, a.rx, RejectMessageToNetwork)
+	if !bytes.Equal(rej.data, []byte{byte(RejectReasonNoRoute), 0x03, 0x09}) {
+		t.Errorf("reject payload = % x, want 01 03 09", rej.data)
+	}
+	query := expectNetMsg(t, b.rx, WhoIsRouterToNetwork)
+	if got := networksIn(query); !slices.Equal(got, []bacnet.NetworkNumber{777}) {
+		t.Fatalf("Who-Is-Router-To-Network for %v, want [777]", got)
+	}
+	expectNoNetMsg(t, a.rx, WhoIsRouterToNetwork) // not on the port the NPDU came from
+	expectNoAppNPDU(t, b.rx)
+
+	// The station on network 20 is a router to 777.
+	iam := NewNPDU().SetNetworkMessageType(IAmRouterToNetwork)
+	iam.data = []byte{0x03, 0x09}
+	b.send(t, iam)
+	waitFor(t, "route to 777 learned", func() bool {
+		_, ok := r.lookupRoute(777)
+		return ok
+	})
+
+	// The originator retries; the router now forwards.
+	a.send(t, appNPDU(addr(777, 0x42), nil))
+	n := expectAppNPDU(t, b.rx)
+	if !n.IsDestPresent() || !sameAddr(n.Destination, 777, 0x42) {
+		t.Errorf("forwarded DNET/DADR = %v, want 777/42", n.Destination)
+	}
+	if !sameAddr(n.Source, 10, 0x01) {
+		t.Errorf("forwarded SNET/SADR = %v, want 10/01", n.Source)
+	}
+	expectNoNetMsg(t, a.rx, RejectMessageToNetwork)
+}
+
+func TestRouterUnknownNetworkRejected(t *testing.T) {
+	a, b := newTestNet(t, 1, 10), newTestNet(t, 2, 20)
+	startedRouter(t, a, b)
+
+	t.Run("originator on the arrival network", func(t *testing.T) {
+		a.send(t, appNPDU(addr(888, 0x42), nil))
+		rej := expectNetMsg(t, a.rx, RejectMessageToNetwork)
+		if !bytes.Equal(rej.data, []byte{byte(RejectReasonNoRoute), 0x03, 0x78}) {
+			t.Errorf("reject payload = % x, want 01 03 78", rej.data)
+		}
+		if rej.IsDestPresent() {
+			t.Errorf("reject to a local originator has DNET %v", rej.Destination)
+		}
+	})
+	t.Run("originator behind another router", func(t *testing.T) {
+		a.send(t, appNPDU(addr(889, 0x42), addr(5, 0x09)))
+		rej := expectNetMsg(t, a.rx, RejectMessageToNetwork)
+		if !sameAddr(rej.Destination, 5, 0x09) {
+			t.Errorf("reject DNET/DADR = %v, want 5/09", rej.Destination)
+		}
+		if !bytes.Equal(rej.data, []byte{byte(RejectReasonNoRoute), 0x03, 0x79}) {
+			t.Errorf("reject payload = % x, want 01 03 79", rej.data)
+		}
+	})
+	t.Run("a reject is never rejected", func(t *testing.T) {
+		msg := NewRejectMessageToNetworkNPDU(RejectReasonNoRoute, 1).SetDest(addr(890, 0x42))
+		a.send(t, msg)
+		expectNoNetMsg(t, a.rx, RejectMessageToNetwork)
+	})
+}
+
+// waitFor polls cond until it holds, and fails after a second.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// settle gives the router time to handle what was sent to it, for checks
+// that something did not happen.
+func settle() { time.Sleep(50 * time.Millisecond) }
+
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+func netMsg(typ NetworkMessageType, data ...byte) *NPDU {
+	n := NewNPDU().SetNetworkMessageType(typ)
+	n.data = data
+	return n
+}
+
+func TestRouterRejectNoRoute(t *testing.T) {
+	a, b := newTestNet(t, 1, 10), newTestNet(t, 2, 20)
+	r := startedRouter(t, a, b)
+	// The station on b is 01.
+	r.updateRoutingTable(500, &linklayer.VirtualMAC{0x01}, b.port)
+	r.updateRoutingTable(600, &linklayer.VirtualMAC{0x07}, b.port)
+	r.updateRoutingTable(700, &linklayer.VirtualMAC{0x01}, b.port)
+	r.updateRoutingTable(800, &linklayer.VirtualMAC{0x01}, b.port)
+	gone := func(dnet bacnet.NetworkNumber) func() bool {
+		return func() bool { _, ok := r.lookupRoute(dnet); return !ok }
+	}
+
+	t.Run("from the next hop drops the route", func(t *testing.T) {
+		b.send(t, NewRejectMessageToNetworkNPDU(RejectReasonNoRoute, 500))
+		waitFor(t, "route to 500 dropped", gone(500))
+	})
+	t.Run("from another station is ignored", func(t *testing.T) {
+		b.send(t, NewRejectMessageToNetworkNPDU(RejectReasonNoRoute, 600))
+		settle()
+		if gone(600)() {
+			t.Error("route to 600 dropped after a reject from a station that is not its next hop")
+		}
+	})
+	t.Run("relayed reject drops the route and is forwarded", func(t *testing.T) {
+		b.send(t, NewRejectMessageToNetworkNPDU(RejectReasonNoRoute, 700).SetDest(addr(10, 0x01)))
+		waitFor(t, "route to 700 dropped", gone(700))
+		rej := expectNetMsg(t, a.rx, RejectMessageToNetwork)
+		if !bytes.Equal(rej.data, []byte{byte(RejectReasonNoRoute), 0x02, 0xbc}) {
+			t.Errorf("forwarded reject payload = % x, want 01 02 bc", rej.data)
+		}
+	})
+	t.Run("other reasons keep the route", func(t *testing.T) {
+		b.send(t, NewRejectMessageToNetworkNPDU(RejectReasonOther, 800))
+		settle()
+		if gone(800)() {
+			t.Error("route to 800 dropped after a reject with reason 0")
+		}
+	})
+}
+
+func TestRouterBusyRoute(t *testing.T) {
+	a, b := newTestNet(t, 1, 10), newTestNet(t, 2, 20)
+	r := newTestRouter(t, a, b)
+	clock := &fakeClock{now: time.Unix(1000, 0)}
+	r.now = clock.Now
+	r.Start()
+	drain(a.rx)
+	drain(b.rx)
+	r.updateRoutingTable(500, &linklayer.VirtualMAC{0x01}, b.port) // 0x01f4
+	r.updateRoutingTable(600, &linklayer.VirtualMAC{0x01}, b.port)
+	r.updateRoutingTable(900, &linklayer.VirtualMAC{0x07}, b.port)
+	busy := func(dnet bacnet.NetworkNumber) func() bool {
+		return func() bool { e, ok := r.lookupRoute(dnet); return ok && e.Busy(clock.Now()) }
+	}
+	notBusy := func(dnet bacnet.NetworkNumber) func() bool {
+		return func() bool { return !busy(dnet)() }
+	}
+	expectForwarded := func(t *testing.T) {
+		t.Helper()
+		a.send(t, appNPDU(addr(500, 0x42), nil))
+		expectAppNPDU(t, b.rx)
+		expectNoNetMsg(t, a.rx, RejectMessageToNetwork)
+	}
+	expectBusyReject := func(t *testing.T) {
+		t.Helper()
+		a.send(t, appNPDU(addr(500, 0x42), nil))
+		rej := expectNetMsg(t, a.rx, RejectMessageToNetwork)
+		if !bytes.Equal(rej.data, []byte{byte(RejectReasonRouterBusy), 0x01, 0xf4}) {
+			t.Errorf("reject payload = % x, want 02 01 f4", rej.data)
+		}
+		expectNoAppNPDU(t, b.rx)
+	}
+
+	t.Run("reject reason 2 marks the route busy for 30 s", func(t *testing.T) {
+		b.send(t, NewRejectMessageToNetworkNPDU(RejectReasonRouterBusy, 500))
+		waitFor(t, "route to 500 busy", busy(500))
+		expectBusyReject(t)
+		clock.Advance(RouterBusyTimeout - time.Second)
+		expectBusyReject(t)
+		clock.Advance(time.Second)
+		expectForwarded(t)
+	})
+	t.Run("Router-Busy-To-Network for listed networks", func(t *testing.T) {
+		b.send(t, netMsg(RouterBusyToNewtork, 0x02, 0x58)) // 600
+		waitFor(t, "route to 600 busy", busy(600))
+		if busy(500)() {
+			t.Error("route to 500 busy, but not listed")
+		}
+		b.send(t, netMsg(RouterAvailableToNetwork, 0x02, 0x58))
+		waitFor(t, "route to 600 available", notBusy(600))
+	})
+	t.Run("empty Router-Busy-To-Network applies to all routes through the sender", func(t *testing.T) {
+		b.send(t, netMsg(RouterBusyToNewtork))
+		waitFor(t, "routes busy", func() bool { return busy(500)() && busy(600)() })
+		if busy(900)() {
+			t.Error("route to 900 busy, but it goes through another router")
+		}
+		expectBusyReject(t)
+		b.send(t, netMsg(RouterAvailableToNetwork, 0x01, 0xf4)) // 500 only
+		waitFor(t, "route to 500 available", notBusy(500))
+		if !busy(600)() {
+			t.Error("route to 600 available, but not listed")
+		}
+		expectForwarded(t)
+	})
+	t.Run("from another station is ignored", func(t *testing.T) {
+		b.send(t, netMsg(RouterBusyToNewtork, 0x03, 0x84)) // 900, next hop 07
+		settle()
+		if busy(900)() {
+			t.Error("route to 900 marked busy by a station that is not its next hop")
+		}
+	})
+}
+
+func TestRouterBusyRelayed(t *testing.T) {
+	a, b, c := newTestNet(t, 1, 10), newTestNet(t, 2, 20), newTestNet(t, 3, 30)
+	r := startedRouter(t, a, b, c)
+	// The station on b is 01.
+	r.updateRoutingTable(500, &linklayer.VirtualMAC{0x01}, b.port) // 01f4
+	r.updateRoutingTable(600, &linklayer.VirtualMAC{0x01}, b.port) // 0258
+	r.updateRoutingTable(900, &linklayer.VirtualMAC{0x07}, b.port) // 0384
+
+	expectRelay := func(t *testing.T, typ NetworkMessageType, want ...byte) {
+		t.Helper()
+		for _, n := range []*testNet{a, c} {
+			if msg := expectNetMsg(t, n.rx, typ); !bytes.Equal(msg.data, want) {
+				t.Errorf("%v relayed to network %d with % x, want % x", typ, n.port.Dnet, msg.data, want)
+			}
+		}
+		expectNoNetMsg(t, b.rx, typ) // not back on the arrival port
+	}
+
+	t.Run("listed networks routed through the sender", func(t *testing.T) {
+		b.send(t, netMsg(RouterBusyToNewtork, 0x02, 0x58, 0x02, 0xbc)) // 600, 700 (unknown)
+		expectRelay(t, RouterBusyToNewtork, 0x02, 0x58)
+		b.send(t, netMsg(RouterAvailableToNetwork, 0x02, 0x58))
+		expectRelay(t, RouterAvailableToNetwork, 0x02, 0x58)
+	})
+	t.Run("empty list relayed as the networks it covers", func(t *testing.T) {
+		b.send(t, netMsg(RouterBusyToNewtork))
+		expectRelay(t, RouterBusyToNewtork, 0x01, 0xf4, 0x02, 0x58)
+		b.send(t, netMsg(RouterAvailableToNetwork))
+		expectRelay(t, RouterAvailableToNetwork, 0x01, 0xf4, 0x02, 0x58)
+	})
+	t.Run("not relayed when no route goes through the sender", func(t *testing.T) {
+		b.send(t, netMsg(RouterBusyToNewtork, 0x03, 0x84)) // 900, next hop 07
+		expectNoNetMsg(t, a.rx, RouterBusyToNewtork)
+		expectNoNetMsg(t, c.rx, RouterBusyToNewtork)
+	})
+}
+
+func TestNPDUProprietaryMessageType(t *testing.T) {
+	n := NewNPDU().SetNetworkMessageType(0x80)
+	n.VendorID = 999
+	b, _ := n.MarshalBinary()
+	var got NPDU
+	if err := got.UnmarshalBinary(b); err != nil {
+		t.Fatal(err)
+	}
+	if got.VendorID != 999 || len(got.data) != 0 {
+		t.Errorf("vendor ID %d, data % x after round trip of message type 0x80", got.VendorID, got.data)
+	}
+}

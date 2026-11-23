@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/logger"
@@ -22,7 +24,14 @@ type RouterNetworkEntity struct {
 	started     bool
 	scheduler   Scheduler[*NPDU]
 	routingCond sync.Cond
+
+	// now returns the current time; tests replace it. Set before Start.
+	now func() time.Time
 }
+
+// RouterBusyTimeout is how long a route stays unavailable after its next hop
+// reports that it is busy, unless it reports earlier that it is available.
+const RouterBusyTimeout = 30 * time.Second
 
 var (
 	ErrInvalidPortID   = errors.New("port ID must not be 0")
@@ -41,6 +50,7 @@ func NewRouterNetworkEntity() *RouterNetworkEntity {
 		routingCond: sync.Cond{
 			L: &sync.Mutex{},
 		},
+		now: time.Now,
 	}
 	return &result
 }
@@ -256,21 +266,14 @@ routeloop:
 		logger.Trace("routing NPDU ", npdu)
 		if npdu.Destination.Network == bacnet.BroadcastDNET {
 			logger.Trace("npdu for broadcast DNET")
-			// TODO: need to add SNET to the npdu header before scheduling
 			npdu.HopCount--
 			if npdu.HopCount > 0 {
-				// broadcast on all ports except the one the NPDU arrived on.
-				// Source is nil for locally-originated packets; broadcast to all ports in that case.
-				var sourceNet bacnet.NetworkNumber
-				hasSource := npdu.Source != nil
-				if hasSource {
-					sourceNet = npdu.Source.Network
-					logger.Trace("broadcasting on all ports except port ", sourceNet)
-				} else {
-					logger.Trace("broadcasting on all ports (local origin)")
-				}
+				// Broadcast on all ports except the one the NPDU arrived on
+				// (none for a locally originated NPDU). SNET cannot be used to
+				// tell: it names the originator's network, which may be
+				// further away.
 				for _, p := range e.portsSnapshot() {
-					if !hasSource || p.Dnet != sourceNet {
+					if p != npdu.arrivalPort {
 						logger.Trace("passing npdu to port ", p.Dnet)
 						err := p.Broadcast(npdu)
 						if err != nil {
@@ -295,7 +298,10 @@ routeloop:
 				}
 			}
 			dest, ok := e.lookupRoute(dnet)
-			if ok {
+			if ok && dest.Busy(e.now()) {
+				logger.Trace("route to DNET ", dnet, " is busy")
+				e.reject(npdu, RejectReasonRouterBusy, dnet)
+			} else if ok {
 				npdu.HopCount--
 				if npdu.HopCount > 0 {
 					logger.Trace("routing to next router for network ", dest.Port.Dnet)
@@ -306,13 +312,7 @@ routeloop:
 				}
 			} else {
 				logger.Trace("no route for DNET ", npdu.Destination.Network)
-				newNpdu := NewWhoIsRouterToNetworkNPDU(dnet)
-				for _, p := range e.portsSnapshot() {
-					err := p.Broadcast(newNpdu)
-					if err != nil {
-						logger.Error("error sending to datalink: ", err)
-					}
-				}
+				e.rejectNoRoute(npdu)
 			}
 		}
 	}
@@ -340,6 +340,8 @@ func (e *RouterNetworkEntity) NUnitDataIndication(sport *Port, dadr bacnet.MAC, 
 		return err
 	}
 	logger.Trace("Handle(", sport.ID, ", ", npdu, ")")
+	npdu.arrivalPort = sport
+	npdu.arrivalMAC = sadr
 	if npdu.IsNetworkMessage() {
 		if !npdu.IsDestPresent() {
 			logger.Trace("Network message for local network entity")
@@ -350,6 +352,7 @@ func (e *RouterNetworkEntity) NUnitDataIndication(sport *Port, dadr bacnet.MAC, 
 				logger.Error("error handling network message: ", err)
 				return err
 			}
+			addSource(npdu, sport, sadr)
 			err = e.schedule(int(npdu.GetPriority()), npdu)
 			if err != nil {
 				logger.Error("error scheduling global broadcast network message: ", err)
@@ -357,8 +360,12 @@ func (e *RouterNetworkEntity) NUnitDataIndication(sport *Port, dadr bacnet.MAC, 
 			}
 			return nil
 		}
-		if npdu.NetworkMessageType == RejectMessageToNetwork { //nolint:staticcheck // TODO: handle RejectMessageToNetwork
+		if npdu.NetworkMessageType == RejectMessageToNetwork {
+			// Relayed towards its originator. It also tells this router
+			// about a route it may use.
+			e.handleReject(sport, sadr, npdu)
 		}
+		addSource(npdu, sport, sadr)
 		err := e.schedule(int(npdu.GetPriority()), npdu)
 		if err != nil {
 			logger.Error("error scheduling message for dnet ", npdu.Destination.Network, ": ", err)
@@ -378,11 +385,7 @@ func (e *RouterNetworkEntity) NUnitDataIndication(sport *Port, dadr bacnet.MAC, 
 			indication := buildNPDUIndication(npdu, sport, sadr, dadr)
 			e.apduHandler.HandleNUnitDataIndication(indication)
 		}
-		source := &bacnet.BACnetAddress{
-			Network: sport.Dnet,
-			Mac:     sadr,
-		}
-		npdu.SetSource(source)
+		addSource(npdu, sport, sadr)
 		err := e.schedule(int(npdu.GetPriority()), npdu)
 		if err != nil {
 			logger.Error("error scheduling global broadcast application message")
@@ -390,11 +393,7 @@ func (e *RouterNetworkEntity) NUnitDataIndication(sport *Port, dadr bacnet.MAC, 
 		}
 	} else {
 		logger.Trace("Handle: npdu for DNET ", npdu.Destination.Network)
-		source := &bacnet.BACnetAddress{
-			Network: sport.Dnet,
-			Mac:     sadr,
-		}
-		npdu.SetSource(source)
+		addSource(npdu, sport, sadr)
 		err := e.schedule(int(npdu.GetPriority()), npdu)
 		if err != nil {
 			logger.Error("error scheduling application message for network ", npdu.Destination.Network, ": ", err)
@@ -432,11 +431,11 @@ func (e *RouterNetworkEntity) handleNetworkLayerMessage(source *Port, sadr bacne
 	case ICouldBeRouterToNetwork:
 		logger.Trace(npdu.NetworkMessageType, " is not supported")
 	case RejectMessageToNetwork:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
+		e.handleReject(source, sadr, npdu)
 	case RouterBusyToNewtork:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
+		return e.handleRouterBusy(source, sadr, npdu, true)
 	case RouterAvailableToNetwork:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
+		return e.handleRouterBusy(source, sadr, npdu, false)
 	case InitializeRoutingTable:
 		return e.handleInitializeRoutingTable(source, sadr, npdu)
 	case InitializeRoutingTableAck:
@@ -679,4 +678,172 @@ func (e *RouterNetworkEntity) sendIAmRouterToNetwork(dest *Port, dnets ...bacnet
 	}
 	npdu.data = data.Bytes()
 	return dest.Broadcast(npdu)
+}
+
+// addSource adds SNET/SADR to an NPDU the router forwards, unless they are
+// already there: a router only adds the address of a sender on a network it
+// is directly connected to (ASHRAE 135, 6.5.2.1). Replacing an existing SNET
+// would send replies to the previous router instead of the originator.
+func addSource(npdu *NPDU, sport *Port, sadr bacnet.MAC) {
+	if !npdu.IsSourcePresent() {
+		npdu.SetSource(&bacnet.BACnetAddress{Network: sport.Dnet, Mac: sadr})
+	}
+}
+
+// rejectNoRoute handles an NPDU for a network with no known route: the NPDU
+// is dropped and its originator gets a Reject-Message-To-Network with reason
+// "no route". The router also looks for a route with Who-Is-Router-To-Network
+// on its other ports, so that a retry can be forwarded once one is learned.
+func (e *RouterNetworkEntity) rejectNoRoute(npdu *NPDU) {
+	dnet := npdu.Destination.Network
+	e.reject(npdu, RejectReasonNoRoute, dnet)
+	query := NewWhoIsRouterToNetworkNPDU(dnet)
+	for _, p := range e.portsSnapshot() {
+		if p == npdu.arrivalPort {
+			continue
+		}
+		if err := p.Broadcast(query); err != nil {
+			logger.Error("Who-Is-Router-To-Network ", dnet, " on port ", p.ID, " failed: ", err)
+		}
+	}
+}
+
+// reject sends a Reject-Message-To-Network about npdu to its originator,
+// through the port and previous hop it arrived from. NPDUs the router
+// originated itself, and rejects, are dropped without a reply.
+func (e *RouterNetworkEntity) reject(npdu *NPDU, reason RejectReason, dnet bacnet.NetworkNumber) {
+	if npdu.arrivalPort == nil || !npdu.IsSourcePresent() {
+		logger.Error("dropping locally originated NPDU for network ", dnet, ": reject reason ", reason)
+		return
+	}
+	if npdu.IsNetworkMessage() && npdu.NetworkMessageType == RejectMessageToNetwork {
+		logger.Trace("dropping Reject-Message-To-Network for network ", dnet)
+		return
+	}
+	msg := NewRejectMessageToNetworkNPDU(reason, dnet).SetPriority(npdu.GetPriority())
+	if npdu.Source.Network != npdu.arrivalPort.Dnet {
+		// The originator is behind the previous hop: address it with
+		// DNET/DADR and let that router forward the reject.
+		msg.SetDest(npdu.Source)
+	}
+	next := npdu.arrivalMAC
+	if !msg.IsDestPresent() {
+		next = npdu.Source.Mac
+	}
+	if next == nil || len(next.GetBytes()) == 0 {
+		logger.Error("cannot reject NPDU for network ", dnet, ": no originator address")
+		return
+	}
+	if err := npdu.arrivalPort.ToDataLink(msg, next.GetBytes()); err != nil {
+		logger.Error("sending Reject-Message-To-Network for network ", dnet, " failed: ", err)
+	}
+}
+
+// handleReject handles a Reject-Message-To-Network received from sadr on
+// port, whether addressed to this router or relayed by it. When the sender is
+// the next hop of the route to the rejected network:
+//   - reason 1 (no route): the route is permanently unavailable and is
+//     dropped. The next NPDU for that network starts a new route search.
+//   - reason 2 (router busy): the route is unavailable for RouterBusyTimeout.
+//
+// Other reasons do not change the routing table.
+func (e *RouterNetworkEntity) handleReject(port *Port, sadr bacnet.MAC, npdu *NPDU) {
+	if len(npdu.data) < 3 {
+		logger.Error("malformed Reject-Message-To-Network: ", npdu.data)
+		return
+	}
+	reason := RejectReason(npdu.data[0])
+	dnet := bacnet.NetworkNumber(binary.BigEndian.Uint16(npdu.data[1:3]))
+	logger.Trace("Reject-Message-To-Network for network ", dnet, ", reason ", reason)
+	switch reason {
+	case RejectReasonNoRoute:
+		e.routingMu.Lock()
+		defer e.routingMu.Unlock()
+		if entry, ok := e.routingTable[dnet]; ok && entry.via(port, sadr) {
+			logger.Trace("dropping route to network ", dnet, " through ", sadr)
+			delete(e.routingTable, dnet)
+		}
+	case RejectReasonRouterBusy:
+		e.setBusy(port, sadr, []bacnet.NetworkNumber{dnet}, true)
+	default:
+	}
+}
+
+// handleRouterBusy handles Router-Busy-To-Network (busy true) and
+// Router-Available-To-Network (busy false) from sadr on port. The payload
+// lists the networks concerned; an empty list means all the networks reached
+// through that router.
+//
+// The message is relayed on all the other ports, listing the networks whose
+// routes changed. An empty list is not relayed as is: on the other ports it
+// would mean all the networks reached through this router.
+func (e *RouterNetworkEntity) handleRouterBusy(port *Port, sadr bacnet.MAC, npdu *NPDU, busy bool) error {
+	if len(npdu.data)%2 != 0 {
+		return fmt.Errorf("malformed %v payload: % x", npdu.NetworkMessageType, npdu.data)
+	}
+	var dnets []bacnet.NetworkNumber
+	for i := 0; i < len(npdu.data); i += 2 {
+		dnets = append(dnets, bacnet.NetworkNumber(binary.BigEndian.Uint16(npdu.data[i:i+2])))
+	}
+	changed := e.setBusy(port, sadr, dnets, busy)
+	if len(changed) == 0 || npdu.IsDestPresent() {
+		// Nothing routed through the sender, or a global broadcast that
+		// the routing goroutine already forwards.
+		return nil
+	}
+	slices.Sort(changed)
+	relay := NewNPDU().SetNetworkMessageType(npdu.NetworkMessageType).SetPriority(npdu.GetPriority())
+	data := make([]byte, 0, 2*len(changed))
+	for _, dnet := range changed {
+		data = binary.BigEndian.AppendUint16(data, uint16(dnet))
+	}
+	relay.data = data
+	var errs []error
+	for _, p := range e.portsSnapshot() {
+		if p == port {
+			continue
+		}
+		if err := p.Broadcast(relay); err != nil {
+			errs = append(errs, fmt.Errorf("port %d: %w", p.ID, err))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("relaying %v: %w", npdu.NetworkMessageType, err)
+	}
+	return nil
+}
+
+// setBusy marks the routes to dnets that go through sadr on port as busy for
+// RouterBusyTimeout, or clears the mark. With no dnets, it applies to all the
+// routes through sadr. It returns the networks whose routes were updated.
+func (e *RouterNetworkEntity) setBusy(
+	port *Port, sadr bacnet.MAC, dnets []bacnet.NetworkNumber, busy bool,
+) []bacnet.NetworkNumber {
+	var until time.Time
+	if busy {
+		until = e.now().Add(RouterBusyTimeout)
+	}
+	e.routingMu.Lock()
+	defer e.routingMu.Unlock()
+	var changed []bacnet.NetworkNumber
+	mark := func(dnet bacnet.NetworkNumber, entry RoutingTableEntry) {
+		logger.Trace("route to network ", dnet, " through ", sadr, " busy: ", busy)
+		entry.BusyUntil = until
+		e.routingTable[dnet] = entry
+		changed = append(changed, dnet)
+	}
+	if len(dnets) == 0 {
+		for dnet, entry := range e.routingTable {
+			if entry.via(port, sadr) {
+				mark(dnet, entry)
+			}
+		}
+		return changed
+	}
+	for _, dnet := range dnets {
+		if entry, ok := e.routingTable[dnet]; ok && entry.via(port, sadr) {
+			mark(dnet, entry)
+		}
+	}
+	return changed
 }
