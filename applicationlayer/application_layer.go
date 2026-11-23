@@ -96,6 +96,7 @@ type ApplicationEntity struct {
 	serviceLayer            ServiceHandler
 	networkEntity           networklayer.NetworkEntity
 	remoteDeviceCache       *objectmodel.RemoteDeviceCache
+	clientInvokeIDMutex     sync.Mutex
 	clientInvokeID          uint
 }
 
@@ -403,8 +404,13 @@ func (ae *ApplicationEntity) HandleNUnitReportIndication(_ *networklayer.NPDUInd
 	// TODO: write implementation
 }
 
+// nextClientInvokeID returns the next invoke ID for a client request. It is
+// safe for concurrent use and wraps at 256, since the invoke ID is one octet
+// on the wire and responses are matched against it.
 func (ae *ApplicationEntity) nextClientInvokeID() uint {
-	ae.clientInvokeID++
+	ae.clientInvokeIDMutex.Lock()
+	defer ae.clientInvokeIDMutex.Unlock()
+	ae.clientInvokeID = (ae.clientInvokeID + 1) % 256
 	return ae.clientInvokeID
 }
 
@@ -628,6 +634,13 @@ func (ae *ApplicationEntity) handleUnconfirmedServiceRequestPDU(indication *netw
 
 func (ae *ApplicationEntity) RemoteDeviceCache() *objectmodel.RemoteDeviceCache {
 	return ae.remoteDeviceCache
+}
+
+// SetRemoteDeviceCache replaces the remote device cache, so that several
+// application entities (e.g. the virtual devices of a gateway) can share one.
+// Call it before the entity handles any traffic.
+func (ae *ApplicationEntity) SetRemoteDeviceCache(c *objectmodel.RemoteDeviceCache) {
+	ae.remoteDeviceCache = c
 }
 
 // SendIAmRequest sends an unconfirmed IAm service request PDU. data is the pre-encoded IAmRequest payload.
