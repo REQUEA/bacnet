@@ -278,7 +278,7 @@ func (i *Integer) MarshalPrimitive() ([]byte, error) {
 }
 
 type Unsigned16 = UnsignedBase[uint16]
-type Unsigned32 = UnsignedBase[uint16]
+type Unsigned32 = UnsignedBase[uint32]
 type Unsigned64 = UnsignedBase[uint64]
 
 // Real represents a BACnet REAL value (IEEE 754 float32, application tag 4).
@@ -330,13 +330,26 @@ type Double struct{ value float64 }
 func (d *Double) Value() float64     { return d.value }
 func (d *Double) SetValue(v float64) { d.value = v }
 
+// doubleLength is the length of a Double value. It is above 4, so it is
+// encoded as an extended length: L/V/T field 5 followed by a length octet.
+const doubleLength = 8
+
 func (d *Double) MarshalPrimitive() ([]byte, error) {
-	bits := math.Float64bits(d.value)
-	return binary.BigEndian.AppendUint64([]byte{(applicationTagDouble << tagNumberShift) | 8}, bits), nil
+	header := createTagLen(applicationTagDouble, doubleLength) // 0x55 0x08
+	return binary.BigEndian.AppendUint64(header, math.Float64bits(d.value)), nil
+}
+
+func (d *Double) MarshalTagged(tag uint) ([]byte, error) {
+	if tag > maxTagNumber {
+		return nil, fmt.Errorf("tag number %d out of range", tag)
+	}
+	header := createTagLen(byte(tag), doubleLength)
+	header[0] |= classMask
+	return binary.BigEndian.AppendUint64(header, math.Float64bits(d.value)), nil
 }
 
 func (d *Double) Unmarshal(buf []byte) ([]byte, error) {
-	if len(buf) < 9 {
+	if len(buf) == 0 {
 		return buf, fmt.Errorf("buffer too short for Double")
 	}
 	tagByte := buf[0]
@@ -344,14 +357,15 @@ func (d *Double) Unmarshal(buf []byte) ([]byte, error) {
 	if tagByte&classMask == 0 && tag != applicationTagDouble {
 		return buf, fmt.Errorf("expected double tag %d, got %d", applicationTagDouble, tag)
 	}
-	length := tagByte & lvtMask
-	if length != 8 {
-		return buf, fmt.Errorf("expected length 8 for Double, got %d", length)
+	data, remaining, err := parseVarLen(uint(tag), buf)
+	if err != nil {
+		return buf, fmt.Errorf("Double: %w", err)
 	}
-	bits := uint64(buf[1])<<56 | uint64(buf[2])<<48 | uint64(buf[3])<<40 | uint64(buf[4])<<32 |
-		uint64(buf[5])<<24 | uint64(buf[6])<<16 | uint64(buf[7])<<8 | uint64(buf[8])
-	d.value = math.Float64frombits(bits)
-	return buf[9:], nil
+	if len(data) != doubleLength {
+		return buf, fmt.Errorf("expected length %d for Double, got %d", doubleLength, len(data))
+	}
+	d.value = math.Float64frombits(binary.BigEndian.Uint64(data))
+	return remaining, nil
 }
 
 // Boolean represents a BACnet BOOLEAN value (application tag 1).
