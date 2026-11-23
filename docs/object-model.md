@@ -95,11 +95,12 @@ Typed accessors:
 |---|---|
 | `GetPresentValue()`, `SetPresentValue(v)` | all four value objects |
 | `IsOutOfService()`, `SetOutOfService(b)` | Analog Input |
-| `SetStatusFlag(flag, set)` | Analog Input, Integer Value, CharacterString Value |
+| `SetStatusFlag(flag, set)`, `StatusFlag(flag)` | every object with Status_Flags |
 | `AppendItem(itemBytes)` | RangeList (application-tagged bytes) |
 
 `SetStatusFlag` takes `bacnet.StatusFlagInAlarm`, `StatusFlagFault`,
 `StatusFlagOverridden` or `StatusFlagOutOfService`, and sets or clears that bit.
+`StatusFlag` reports whether it is set.
 
 Any other property can be added or replaced with `SetProperty`:
 
@@ -145,6 +146,7 @@ value in the object:
 | `NewEnumeratedProperty(readOnly, uint32)` | ENUMERATED |
 | `NewCharacterStringProperty(readOnly, string)` | CharacterString |
 | `NewObjectIdentifierProperty(readOnly, type, instance)` | BACnetObjectIdentifier |
+| `NewStatusFlagsProperty()` | BACnetStatusFlags (BIT STRING of 4 bits), read-only |
 
 `readOnly` applies to clients: a WriteProperty on a read-only property is
 rejected with `property/write-access-denied`. The application can still update
@@ -246,9 +248,14 @@ func NewMeter(instance uint32, name string, read func() (uint64, error)) *Meter 
     m := &Meter{objectmodel.NewObjectBase(bacnet.Accumulator, instance, name)}
     _ = m.SetProperty(bacnet.PresentValue, objectmodel.NewUnsignedFuncProperty(read, nil))
     _ = m.SetProperty(bacnet.Units, objectmodel.NewEnumeratedProperty(true, uint32(bacnet.KilowattHours)))
-    m.SetCOVProperties(bacnet.PresentValue)
+    _ = m.SetProperty(bacnet.StatusFlags, objectmodel.NewStatusFlagsProperty())
+    m.SetCOVProperties(bacnet.PresentValue, bacnet.StatusFlags)
     return m
 }
+
+// When the meter stops answering:
+m.SetStatusFlag(bacnet.StatusFlagFault, true)
+sh.CheckAndNotifyCOV(m, bacnet.StatusFlags)
 ```
 
 `ObjectBase` provides:
@@ -261,11 +268,13 @@ func NewMeter(instance uint32, name string, read func() (uint64, error)) *Meter 
   Object_Type and Property_List cannot be replaced; Object_Name can;
 - `GetProperty(id)` and `AllPropertyIdentifiers()`, used by the service layer;
 - `SetCOVProperties(ids...)` and `COVProperties()`: the properties that
-  trigger COV notifications. An object with none does not support COV.
+  trigger COV notifications. An object with none does not support COV;
+- `SetStatusFlag(flag, set)` and `StatusFlag(flag)`, for an object whose
+  Status_Flags property was created with `NewStatusFlagsProperty()`. Without
+  one, `SetStatusFlag` does nothing and `StatusFlag` returns false.
 
 The required properties of the object type you implement (ASHRAE 135,
-clause 12) are your responsibility. Status_Flags, a BIT STRING, cannot be
-created outside this module yet (see [Limitations](#limitations)).
+clause 12) are your responsibility.
 
 Add typed accessors to your type as the built-in objects do, so the rest of
 your application does not handle properties directly.
@@ -282,9 +291,13 @@ and the application can access the same object at the same time.
   may be called from any goroutine.
 - Getters and setters of function-backed properties must be safe for
   concurrent use (see above).
-- `ObjectDatabase.AddDevice` and `AddObject` are not synchronized: build the
-  object set before starting the datalink. The same applies to
-  `VirtualDevice.AddObject` and the gateway's `Start`.
+- Devices and objects can be added while the stack is running
+  (`ObjectDatabase.AddDevice`, `AddObject`, `VirtualDevice.AddObject`). A
+  client reading Object_List at the same time sees the list either before or
+  after the addition.
+- `DeviceObject.SetProperty` is safe for concurrent use, but the device
+  object's Property_List is fixed: a property added this way is readable but
+  not listed.
 
 ## Limitations
 
@@ -297,6 +310,6 @@ and the application can access the same object at the same time.
 - `RangeListObject.AppendItem` is not synchronized with ReadRange requests.
 - Array properties (other than reading Object_List and Property_List) and
   list properties cannot be written by clients.
-- Bit string and array properties cannot be created outside this module,
-  because their encoding types are internal. In particular, an object type
-  defined elsewhere cannot have Status_Flags yet.
+- Bit string properties other than Status_Flags, and array properties, cannot
+  be created outside this module, because their encoding types are internal.
+- Objects cannot be removed from a database.

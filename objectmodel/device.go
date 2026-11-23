@@ -1,11 +1,14 @@
 package objectmodel
 
 import (
+	"sync"
+
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/internal/encoding"
 )
 
 type Device struct {
+	mu           sync.RWMutex
 	deviceObject *DeviceObject
 	objects      []Object
 }
@@ -26,7 +29,9 @@ func (d *Device) DeviceObject() *DeviceObject {
 // Duplicate checking is the caller's responsibility (done in ObjectDatabase.AddObject).
 func (d *Device) addObject(obj Object) {
 	obj.setOwner(d)
+	d.mu.Lock()
 	d.objects = append(d.objects, obj)
+	d.mu.Unlock()
 	if p := obj.GetProperty(bacnet.ObjectIdentifier); p != nil {
 		if id, ok := p.GetValue().(*encoding.BACnetObjectIdentifier); ok {
 			d.deviceObject.appendToObjectList(id)
@@ -36,6 +41,8 @@ func (d *Device) addObject(obj Object) {
 
 // GetObject returns the first object matching the given type and instance, or nil.
 func (d *Device) GetObject(objType bacnet.ObjectType, instance uint32) Object {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
 	for _, obj := range d.objects {
 		p := obj.GetProperty(bacnet.ObjectIdentifier)
 		if p == nil {
@@ -53,12 +60,22 @@ func (d *Device) GetObject(objType bacnet.ObjectType, instance uint32) Object {
 }
 
 type DeviceObject struct {
+	mu         sync.RWMutex
 	owner      *Device
 	properties map[bacnet.PropertyIdentifier]Property
 }
 
-func (o *DeviceObject) GetOwner() *Device  { return o.owner }
-func (o *DeviceObject) setOwner(d *Device) { o.owner = d }
+func (o *DeviceObject) GetOwner() *Device {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.owner
+}
+
+func (o *DeviceObject) setOwner(d *Device) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.owner = d
+}
 
 func NewDeviceObject(
 	id bacnet.BACnetObjectIdentifier,
@@ -148,10 +165,14 @@ func NewDeviceObject(
 // SetProperty adds or replaces a property on the DeviceObject.
 // Useful for optional properties or test setup.
 func (o *DeviceObject) SetProperty(id bacnet.PropertyIdentifier, p Property) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	o.properties[id] = p
 }
 
 func (o *DeviceObject) GetProperty(id bacnet.PropertyIdentifier) Property {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
 	p, ok := o.properties[id]
 	if !ok {
 		return nil
@@ -159,9 +180,13 @@ func (o *DeviceObject) GetProperty(id bacnet.PropertyIdentifier) Property {
 	return p
 }
 
+// appendToObjectList adds id to Object_List. The list is replaced by an
+// extended copy, so a concurrent read sees either the old or the new list.
 func (o *DeviceObject) appendToObjectList(id *encoding.BACnetObjectIdentifier) {
-	if p, ok := o.properties[bacnet.ObjectList].(*BACnetArrayProperty[*encoding.BACnetObjectIdentifier]); ok {
-		p.value.Append(id)
+	if p, ok := o.GetProperty(bacnet.ObjectList).(*BACnetArrayProperty[*encoding.BACnetObjectIdentifier]); ok {
+		p.update(func(old *encoding.BACnetArray[*encoding.BACnetObjectIdentifier]) *encoding.BACnetArray[*encoding.BACnetObjectIdentifier] {
+			return old.Appended(id)
+		})
 	}
 }
 
@@ -172,6 +197,8 @@ func (o *DeviceObject) COVProperties() []bacnet.PropertyIdentifier {
 
 // AllPropertyIdentifiers returns all property identifiers present on the device object.
 func (o *DeviceObject) AllPropertyIdentifiers() []bacnet.PropertyIdentifier {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
 	ids := make([]bacnet.PropertyIdentifier, 0, len(o.properties))
 	for id := range o.properties {
 		ids = append(ids, id)

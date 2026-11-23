@@ -18,7 +18,7 @@ func NewCharacterStringValueObject(
 	csv := &CharacterStringValueObject{ObjectBase: NewObjectBase(bacnet.CharacterstringValue, instanceID, name)}
 	p := csv.properties
 	p[bacnet.PresentValue] = NewCharacterStringProperty(false, initialValue)
-	p[bacnet.StatusFlags] = newStatusFlagsProperty()
+	p[bacnet.StatusFlags] = NewStatusFlagsProperty()
 	p[bacnet.EventState] = NewEnumeratedProperty(true, uint32(bacnet.EventStateNormal))
 	p[bacnet.OutOfService] = NewBooleanProperty(false, false)
 	csv.SetCOVProperties(bacnet.PresentValue, bacnet.StatusFlags)
@@ -33,9 +33,4 @@ func (csv *CharacterStringValueObject) GetPresentValue() string {
 
 func (csv *CharacterStringValueObject) SetPresentValue(v string) {
 	_ = csv.GetProperty(bacnet.PresentValue).SetValue(encoding.NewCharacterString(v))
-}
-
-// SetStatusFlag sets or clears the given Status_Flags bit.
-func (csv *CharacterStringValueObject) SetStatusFlag(flag bacnet.BACnetStatusFlag, set bool) {
-	setStatusFlag(csv.ObjectBase, flag, set)
 }

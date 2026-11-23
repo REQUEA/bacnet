@@ -349,3 +349,37 @@ func TestUnsignedMarshalPrimitive(t *testing.T) {
 		t.Errorf("expected %v, got %v", expected, result)
 	}
 }
+
+func TestBitStringSetBit(t *testing.T) {
+	tests := []struct {
+		name string
+		bs   *BitString
+		bits []uint
+		want []byte
+	}{
+		{"empty", NewBitString(), nil, []byte{0x81, 0x00}},
+		{"fixed length, none set", NewBitStringLen(4), nil, []byte{0x82, 0x04, 0x00}},
+		{"fixed length, bit 1", NewBitStringLen(4), []uint{1}, []byte{0x82, 0x04, 0x40}},
+		{"grows to bit 0", NewBitString(), []uint{0}, []byte{0x82, 0x07, 0x80}},
+		// Bit 5 set after bit 12 goes in the first octet, not the last one.
+		{"two octets, any order", NewBitString(), []uint{12, 5}, []byte{0x83, 0x03, 0x04, 0x08}},
+		{"grows within the last octet", NewBitStringLen(3), []uint{5}, []byte{0x82, 0x02, 0x04}},
+		{"beyond fixed length", NewBitStringLen(4), []uint{9}, []byte{0x83, 0x06, 0x00, 0x40}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, n := range tt.bits {
+				tt.bs.SetBit(n)
+			}
+			got, _ := tt.bs.MarshalPrimitive()
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("got % x, want % x", got, tt.want)
+			}
+			for _, n := range tt.bits {
+				if !tt.bs.GetBit(n) {
+					t.Errorf("bit %d not set", n)
+				}
+			}
+		})
+	}
+}

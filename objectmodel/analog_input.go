@@ -18,7 +18,7 @@ func NewAnalogInputObject(
 	ai := &AnalogInputObject{ObjectBase: NewObjectBase(bacnet.AnalogInput, instanceID, name)}
 	p := ai.properties
 	p[bacnet.PresentValue] = NewRealProperty(false, 0.0)
-	p[bacnet.StatusFlags] = newStatusFlagsProperty()
+	p[bacnet.StatusFlags] = NewStatusFlagsProperty()
 	p[bacnet.EventState] = NewEnumeratedProperty(true, uint32(bacnet.EventStateNormal))
 	p[bacnet.OutOfService] = NewBooleanProperty(false, false)
 	p[bacnet.Units] = NewEnumeratedProperty(false, uint32(units))
@@ -47,9 +47,4 @@ func (ai *AnalogInputObject) SetOutOfService(v bool) {
 	b := &encoding.Boolean{}
 	b.SetValue(v)
 	_ = ai.GetProperty(bacnet.OutOfService).SetValue(b)
-}
-
-// SetStatusFlag sets or clears the given Status_Flags bit.
-func (ai *AnalogInputObject) SetStatusFlag(flag bacnet.BACnetStatusFlag, set bool) {
-	setStatusFlag(ai.ObjectBase, flag, set)
 }

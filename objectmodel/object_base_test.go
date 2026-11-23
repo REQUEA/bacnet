@@ -262,3 +262,46 @@ func TestFuncPropertyReadOnlyAndGetterError(t *testing.T) {
 	}()
 	objectmodel.NewRealFuncProperty(nil, nil)
 }
+
+// sensor is a custom object type with Status_Flags.
+type sensor struct{ *objectmodel.ObjectBase }
+
+func TestCustomObjectStatusFlags(t *testing.T) {
+	s := sensor{objectmodel.NewObjectBase(bacnet.Accumulator, 1, "Sensor")}
+	if err := s.SetProperty(bacnet.StatusFlags, objectmodel.NewStatusFlagsProperty()); err != nil {
+		t.Fatal(err)
+	}
+	encoded := func() []byte {
+		b, err := s.GetProperty(bacnet.StatusFlags).MarshalValue()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	// BIT STRING of 4 bits, even with no flag set.
+	if got := encoded(); !slices.Equal(got, []byte{0x82, 0x04, 0x00}) {
+		t.Errorf("Status_Flags = % x, want 82 04 00", got)
+	}
+	s.SetStatusFlag(bacnet.StatusFlagFault, true)
+	s.SetStatusFlag(bacnet.StatusFlagOutOfService, true)
+	if got := encoded(); !slices.Equal(got, []byte{0x82, 0x04, 0x50}) {
+		t.Errorf("Status_Flags = % x, want 82 04 50", got)
+	}
+	if !s.StatusFlag(bacnet.StatusFlagFault) || s.StatusFlag(bacnet.StatusFlagInAlarm) {
+		t.Error("StatusFlag does not match the flags set")
+	}
+	s.SetStatusFlag(bacnet.StatusFlagFault, false)
+	if got := encoded(); !slices.Equal(got, []byte{0x82, 0x04, 0x10}) {
+		t.Errorf("Status_Flags = % x, want 82 04 10", got)
+	}
+	if p := s.GetProperty(bacnet.StatusFlags); p.IsWritable() {
+		t.Error("Status_Flags writable by clients")
+	}
+
+	// Without a Status_Flags property, SetStatusFlag does nothing.
+	m := newMeter(2)
+	m.SetStatusFlag(bacnet.StatusFlagFault, true)
+	if m.StatusFlag(bacnet.StatusFlagFault) || m.GetProperty(bacnet.StatusFlags) != nil {
+		t.Error("SetStatusFlag on an object without Status_Flags")
+	}
+}
