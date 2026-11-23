@@ -2,6 +2,8 @@ package objectmodel
 
 import (
 	"fmt"
+	"slices"
+	"sync"
 
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/internal/encoding"
@@ -22,7 +24,11 @@ type ObjectModel interface {
 
 // ObjectDatabase is the central object model for a BACnet stack.
 // It holds local devices and delegates remote-device lookups to a RemoteDeviceCache.
+//
+// It is safe for concurrent use: devices and objects can be added while the
+// stack is serving requests.
 type ObjectDatabase struct {
+	mu           sync.RWMutex
 	devices      []*Device
 	objectsByKey map[uint32]Object // global index: object identifier uint32 → Object
 	remoteCache  *RemoteDeviceCache
@@ -53,6 +59,8 @@ func (db *ObjectDatabase) AddObject(device *Device, obj Object) error {
 		return fmt.Errorf("ObjectIdentifier property has wrong type")
 	}
 	key := uint32(id.ObjType())<<22 | id.Instance()&0x3fffff
+	db.mu.Lock()
+	defer db.mu.Unlock()
 	if _, exists := db.objectsByKey[key]; exists {
 		return fmt.Errorf("object %d:%d already registered in database", id.ObjType(), id.Instance())
 	}
@@ -77,6 +85,8 @@ func (db *ObjectDatabase) AddDevice(device *Device) error {
 		return fmt.Errorf("ObjectIdentifier property has wrong type")
 	}
 	key := uint32(oid.ObjType())<<22 | oid.Instance()&0x3fffff
+	db.mu.Lock()
+	defer db.mu.Unlock()
 	if _, exists := db.objectsByKey[key]; exists {
 		return fmt.Errorf("device with object identifier %d:%d already registered", oid.ObjType(), oid.Instance())
 	}
@@ -86,15 +96,20 @@ func (db *ObjectDatabase) AddDevice(device *Device) error {
 	return nil
 }
 
-// GetDevices returns all registered local devices.
+// GetDevices returns a snapshot of the registered local devices.
 func (db *ObjectDatabase) GetDevices() []*Device {
-	return db.devices
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	return slices.Clone(db.devices)
 }
 
 // FindDeviceByObjectID returns the local device whose DeviceObject has the given type and instance.
 func (db *ObjectDatabase) FindDeviceByObjectID(objType bacnet.ObjectType, instance uint32) *Device {
 	key := uint32(objType)<<22 | instance&0x3fffff
-	if obj, ok := db.objectsByKey[key]; ok {
+	db.mu.RLock()
+	obj, ok := db.objectsByKey[key]
+	db.mu.RUnlock()
+	if ok {
 		return obj.GetOwner()
 	}
 	return nil
@@ -102,6 +117,8 @@ func (db *ObjectDatabase) FindDeviceByObjectID(objType bacnet.ObjectType, instan
 
 // GetObject returns the object matching the given type and instance, or nil.
 func (db *ObjectDatabase) GetObject(objType bacnet.ObjectType, instance uint32) Object {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
 	return db.objectsByKey[uint32(objType)<<22|instance&0x3fffff]
 }
 

@@ -19,7 +19,7 @@ func NewIntegerValueObject(
 	iv := &IntegerValueObject{ObjectBase: NewObjectBase(bacnet.IntegerValue, instanceID, name)}
 	p := iv.properties
 	p[bacnet.PresentValue] = NewIntegerProperty(false, initialValue)
-	p[bacnet.StatusFlags] = newStatusFlagsProperty()
+	p[bacnet.StatusFlags] = NewStatusFlagsProperty()
 	p[bacnet.EventState] = NewEnumeratedProperty(true, uint32(bacnet.EventStateNormal))
 	p[bacnet.OutOfService] = NewBooleanProperty(false, false)
 	p[bacnet.Units] = NewEnumeratedProperty(false, uint32(units))
@@ -37,9 +37,4 @@ func (iv *IntegerValueObject) SetPresentValue(v int32) {
 	i := &encoding.Integer{}
 	i.SetValue(v)
 	_ = iv.GetProperty(bacnet.PresentValue).SetValue(i)
-}
-
-// SetStatusFlag sets or clears the given Status_Flags bit.
-func (iv *IntegerValueObject) SetStatusFlag(flag bacnet.BACnetStatusFlag, set bool) {
-	setStatusFlag(iv.ObjectBase, flag, set)
 }

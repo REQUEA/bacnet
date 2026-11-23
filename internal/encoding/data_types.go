@@ -564,18 +564,27 @@ type BitString struct {
 
 func NewBitString() *BitString { return &BitString{octets: make([]byte, 0)} }
 
+// NewBitStringLen returns a bit string of length bits, all cleared. Use it for
+// fixed-size bit strings such as Status_Flags, which must always be encoded
+// with all their bits.
+func NewBitStringLen(length uint) *BitString {
+	octets := (length + 7) / 8
+	return &BitString{octets: make([]byte, octets), unusedBits: uint8(octets*8 - length)} //nolint:gosec // < 8
+}
+
+// Len returns the number of bits.
+func (bs *BitString) Len() uint { return uint(len(bs.octets))*8 - uint(bs.unusedBits) }
+
+// SetBit sets bit n, extending the bit string to n+1 bits if needed.
 func (bs *BitString) SetBit(n uint) *BitString {
-	octetIndex := n / 8
-	bitIndex := 7 - (n % 8)
-	if octetIndex >= uint(len(bs.octets)) {
-		fill := make([]byte, int(octetIndex)-len(bs.octets)+1)
-		bs.octets = append(bs.octets, fill...)
-		bs.unusedBits = 8
+	if n >= bs.Len() {
+		octets := n/8 + 1
+		if extra := int(octets) - len(bs.octets); extra > 0 {
+			bs.octets = append(bs.octets, make([]byte, extra)...)
+		}
+		bs.unusedBits = uint8(octets*8 - (n + 1)) //nolint:gosec // < 8
 	}
-	bs.octets[len(bs.octets)-1] |= (1 << bitIndex)
-	if bs.unusedBits > uint8(bitIndex) {
-		bs.unusedBits = uint8(bitIndex)
-	}
+	bs.octets[n/8] |= 1 << (7 - n%8)
 	return bs
 }
 
@@ -654,6 +663,14 @@ func (a *BACnetArray[T]) Get(index uint) (T, error) {
 func (a *BACnetArray[T]) Set(values ...T) {
 	a.elements = make([]T, len(values))
 	copy(a.elements, values)
+}
+
+// Appended returns a new array holding a's elements followed by v. a is not
+// modified.
+func (a *BACnetArray[T]) Appended(v T) *BACnetArray[T] {
+	elements := make([]T, len(a.elements), len(a.elements)+1)
+	copy(elements, a.elements)
+	return &BACnetArray[T]{elements: append(elements, v)}
 }
 
 // Append adds one element to the end of the array.

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/REQUEA/bacnet"
+	"github.com/REQUEA/bacnet/internal/encoding"
 )
 
 // Application code updates values while service handlers read and write them
@@ -44,4 +45,58 @@ func TestPropertyConcurrentAccess(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// Objects are added while service handlers look objects up and read
+// Object_List. Run with -race.
+func TestDatabaseConcurrentAddObject(t *testing.T) {
+	dev := NewDevice(NewDeviceObject(
+		bacnet.BACnetObjectIdentifier(uint32(bacnet.BacnetDevice)<<22|1),
+		"Dev", bacnet.DeviceStatusOperational, "V", 1, "M", "1", "1",
+		nil, nil, 1476, bacnet.SegmentationSupportNone, 3000, 3, 0, 1,
+	))
+	db := NewObjectDatabase(&RemoteDeviceCache{})
+	if err := db.AddDevice(dev); err != nil {
+		t.Fatal(err)
+	}
+	const writers, perWriter = 4, 50
+
+	var wg sync.WaitGroup
+	for w := range writers {
+		wg.Add(2)
+		go func() { // application adds objects
+			defer wg.Done()
+			for i := range perWriter {
+				instance := uint32(w*perWriter + i)
+				if err := db.AddObject(dev, NewAnalogValueObject(instance, "AV", bacnet.NoUnits)); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+		go func() { // service handlers
+			defer wg.Done()
+			objectList := dev.DeviceObject().GetProperty(bacnet.ObjectList)
+			for i := range perWriter {
+				_ = db.GetObject(bacnet.AnalogValue, uint32(i))
+				_ = dev.GetObject(bacnet.AnalogValue, uint32(i))
+				_ = db.FindDeviceByObjectID(bacnet.BacnetDevice, 1)
+				_ = db.GetDevices()
+				if _, err := objectList.MarshalValue(); err != nil {
+					t.Error(err)
+					return
+				}
+				if _, err := objectList.(ArrayProperty).GetAt(0); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	count, _ := dev.DeviceObject().GetProperty(bacnet.ObjectList).(ArrayProperty).GetAt(0)
+	if n := count.(*encoding.Unsigned).Value(); n != writers*perWriter+1 {
+		t.Errorf("Object_List has %d entries, want %d", n, writers*perWriter+1)
+	}
 }
