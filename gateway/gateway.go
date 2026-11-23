@@ -24,7 +24,12 @@
 // Virtual networks and devices can be added and removed before or after Start.
 //
 // Each virtual device gets a Network_Port object (instance 1) describing its
-// virtual network. The router itself can be given a device with
+// virtual network.
+//
+// A device's Database_Revision increases with each object added or removed,
+// and each Object_Name changed, once the device is in service: from Start, or
+// from AddDevice on a started gateway. Use
+// objectmodel.Device.SetDatabaseRevisionHandler to save it. The router itself can be given a device with
 // SetRouterDevice; it then answers BACnet requests on every port, and has one
 // Network_Port object per router port.
 package gateway
@@ -493,7 +498,10 @@ func (d *VirtualDevice) Services() *servicelayer.ServiceHandler { return d.sh }
 // ApplicationEntity returns the device's application entity.
 func (d *VirtualDevice) ApplicationEntity() *applicationlayer.ApplicationEntity { return d.ae }
 
+// announce puts the device in service: from now on, changes to its database
+// increase Database_Revision. Then it sends I-Am.
 func (d *VirtualDevice) announce() {
+	d.device.EnableDatabaseRevisionTracking()
 	if err := d.sh.IAmBroadcast(); err != nil {
 		logger.Error("gateway: I-Am for device ", d.instance, " failed: ", err)
 	}

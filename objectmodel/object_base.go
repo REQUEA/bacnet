@@ -34,13 +34,14 @@ type ObjectBase struct {
 // NewObjectBase creates an object with the three required identification
 // properties: Object_Identifier, Object_Name and Object_Type.
 func NewObjectBase(objType bacnet.ObjectType, instance uint32, name string) *ObjectBase {
-	return &ObjectBase{
+	o := &ObjectBase{
 		properties: map[bacnet.PropertyIdentifier]Property{
 			bacnet.ObjectIdentifier: NewObjectIdentifierProperty(true, uint16(objType), instance),
-			bacnet.ObjectName:       NewCharacterStringProperty(false, name),
 			bacnet.ObjectTypeProp:   NewEnumeratedProperty(true, uint32(objType)),
 		},
 	}
+	o.properties[bacnet.ObjectName] = &objectNameProperty{NewCharacterStringProperty(false, name), o}
+	return o
 }
 
 // propertiesNotListed are the properties Property_List leaves out (ASHRAE 135, 12.1.1.4).
@@ -73,6 +74,11 @@ func (o *ObjectBase) GetProperty(id bacnet.PropertyIdentifier) Property {
 // SetProperty adds a property or replaces an existing one. The identification
 // properties (Object_Identifier, Object_Type) and Property_List cannot be
 // replaced.
+//
+// Replacing Object_Name with a property holding another name increases the
+// device's Database_Revision. A CharacterStringProperty keeps doing so when
+// clients write it; other property types (a function-backed name, for
+// example) do not.
 func (o *ObjectBase) SetProperty(id bacnet.PropertyIdentifier, p Property) error {
 	switch id {
 	case bacnet.ObjectIdentifier, bacnet.ObjectTypeProp, bacnet.PropertyList:
@@ -81,9 +87,19 @@ func (o *ObjectBase) SetProperty(id bacnet.PropertyIdentifier, p Property) error
 	if p == nil {
 		return fmt.Errorf("property %v: nil property", id)
 	}
+	if id == bacnet.ObjectName {
+		if cs, ok := p.(*CharacterStringProperty); ok {
+			p = &objectNameProperty{cs, o}
+		}
+	}
 	o.mu.Lock()
-	defer o.mu.Unlock()
+	old := o.properties[id]
 	o.properties[id] = p
+	owner := o.owner
+	o.mu.Unlock()
+	if id == bacnet.ObjectName && nameOf(old) != nameOf(p) {
+		owner.databaseChanged()
+	}
 	return nil
 }
 

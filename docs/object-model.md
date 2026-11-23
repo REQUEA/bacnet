@@ -23,6 +23,7 @@ ObjectDatabase                one per stack (one per virtual device in a gateway
 - [Function-backed properties](#function-backed-properties)
 - [Errors returned to clients](#errors-returned-to-clients)
 - [Defining your own object types](#defining-your-own-object-types)
+- [Database_Revision](#database_revision)
 - [Concurrency](#concurrency)
 - [Limitations](#limitations)
 
@@ -294,6 +295,35 @@ clause 12) are your responsibility.
 Add typed accessors to your type as the built-in objects do, so the rest of
 your application does not handle properties directly.
 
+## Database_Revision
+
+Database_Revision starts at the value passed to `NewDeviceObject`. Once
+`Device.EnableDatabaseRevisionTracking()` has been called, it increases by one
+for each change of the device's database:
+
+- an object added with `AddObject` or removed with `RemoveObject`;
+- a change of any Object_Name, the device's included, whether made by the
+  application or written by a client.
+
+Changes made before tracking is enabled are the device's initial database and
+are not counted. Enable it once the device is set up and in service; the
+`gateway` package does it when a device sends its I-Am.
+
+Clients compare Database_Revision with the value they saw before to decide
+whether to read the device again, so it must never go back, not even across a
+restart. The stack does not store it: save it from a handler, and create the
+device with the saved value next time, plus one if its configuration changed
+while it was stopped.
+
+```go
+dev.SetDatabaseRevisionHandler(func(revision uint64) {
+    saveRevision(instance, revision) // calls may overlap: keep the largest
+})
+```
+
+The handler is called without any object model lock held. An Object_Name
+replaced with a function-backed property is not tracked.
+
 ## Concurrency
 
 Each incoming request is handled on its own goroutine, so service handlers
@@ -325,4 +355,3 @@ and the application can access the same object at the same time.
   list properties cannot be written by clients.
 - Bit string properties other than Status_Flags, and array properties, cannot
   be created outside this module, because their encoding types are internal.
-- Adding or removing objects does not increase Database_Revision.

@@ -163,6 +163,7 @@ func (rd *RouterDevice) UpdateNetworkPorts() {
 }
 
 func (rd *RouterDevice) announce() {
+	rd.device.EnableDatabaseRevisionTracking()
 	if err := rd.sh.IAmBroadcast(); err != nil {
 		logger.Error("gateway: I-Am for the router device failed: ", err)
 	}
