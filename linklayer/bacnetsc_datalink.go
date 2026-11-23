@@ -899,6 +899,9 @@ func (p *BACnetSCPort) SetNPDUHandler(h NPDUHandler) {
 	p.npduHandler = h
 }
 
+// NetworkType implements NetworkTyper.
+func (p *BACnetSCPort) NetworkType() bacnet.NetworkType { return bacnet.NetworkTypeSecureConnect }
+
 // Mac implements DatalinkPort; returns the device's own VMAC.
 func (p *BACnetSCPort) Mac() bacnet.MAC {
 	return &p.datalink.cfg.VMAC

@@ -23,6 +23,13 @@ type DatalinkPort interface {
 	MaxPDULength() uint
 }
 
+// NetworkTyper is implemented by datalink ports that know the BACnet network
+// type they provide, as reported by the Network_Type property of a
+// Network_Port object.
+type NetworkTyper interface {
+	NetworkType() bacnet.NetworkType
+}
+
 type BACnetIPMAC struct {
 	net.IP
 	Port        int
@@ -63,6 +70,7 @@ type BACnetIPPort struct {
 	broadcastMac *BACnetIPMAC
 	datalink     *BACnetIPDatalink
 	npduHandler  NPDUHandler
+	prefixLen    int
 }
 
 func NewBACnetIPPort(addr net.IP, prefixLen int, port int) *BACnetIPPort {
@@ -78,8 +86,18 @@ func NewBACnetIPPort(addr net.IP, prefixLen int, port int) *BACnetIPPort {
 	return &BACnetIPPort{
 		mac:          &mac,
 		broadcastMac: &broadcastMac,
+		prefixLen:    prefixLen,
 	}
 }
+
+// NetworkType implements NetworkTyper.
+func (p *BACnetIPPort) NetworkType() bacnet.NetworkType { return bacnet.NetworkTypeIPv4 }
+
+// Address returns the port's IP address and UDP port.
+func (p *BACnetIPPort) Address() (net.IP, int) { return p.mac.IP, p.mac.Port }
+
+// SubnetMask returns the mask of the port's IP subnet.
+func (p *BACnetIPPort) SubnetMask() net.IPMask { return net.CIDRMask(p.prefixLen, 8*net.IPv4len) }
 
 func (p *BACnetIPPort) SetNPDUHandler(h NPDUHandler) {
 	p.npduHandler = h

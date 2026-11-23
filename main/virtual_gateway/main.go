@@ -5,7 +5,8 @@
 // Present_Value is read from and written to the simulated field device.
 //
 // On the BACnet/IP side the devices appear as ordinary BACnet devices on
-// network -vnet, reached through this router.
+// network -vnet, reached through this router. The router is itself a device
+// (-router-instance), with a Network_Port object for each of its ports.
 package main
 
 import (
@@ -68,11 +69,11 @@ func (f *fieldSetpoint) set(v float32) error {
 	return nil
 }
 
-func newDevice(instance uint32, name string) *objectmodel.Device {
+func newDevice(instance uint32, name, model string) *objectmodel.Device {
 	id := bacnet.BACnetObjectIdentifier(uint32(bacnet.BacnetDevice)<<22 | instance)
 	return objectmodel.NewDevice(objectmodel.NewDeviceObject(
 		id, name, bacnet.DeviceStatusOperational,
-		"REQUEA", 0, "Virtual sensor", "1.0", "1.0",
+		"REQUEA", 0, model, "1.0", "1.0",
 		[]bacnet.BACnetServicesSupported{
 			bacnet.ServicesSupportedReadProperty,
 			bacnet.ServicesSupportedWriteProperty,
@@ -99,6 +100,7 @@ func main() {
 	vNet := flag.Int("vnet", 1001, "network number of the virtual network")
 	count := flag.Int("devices", 3, "number of virtual devices")
 	first := flag.Uint("first-instance", 2001, "device instance of the first virtual device")
+	routerInstance := flag.Uint("router-instance", 2000, "device instance of the router")
 	flag.Parse()
 
 	log := logrus.New()
@@ -127,11 +129,14 @@ func main() {
 	if err := router.AddPort(nlPort); err != nil {
 		log.Fatalf("add BACnet/IP port: %v", err)
 	}
-	// The router has no device object of its own here, so no application
-	// entity is attached to it: it only routes.
+	// --- The router's own device, with a Network_Port per router port ---
+	gw := gateway.New(router)
+	routerDev := newDevice(uint32(*routerInstance), "Virtual Gateway Router", "Router") //nolint:gosec
+	if _, err := gw.SetRouterDevice(routerDev); err != nil {
+		log.Fatalf("router device: %v", err)
+	}
 
 	// --- Virtual network on port 2, and its devices ---
-	gw := gateway.New(router)
 	vnet, err := gw.AddVirtualNetwork(gateway.VirtualNetworkConfig{
 		PortID:  2,
 		Network: bacnet.NetworkNumber(*vNet), //nolint:gosec
@@ -145,7 +150,7 @@ func main() {
 		instance := uint32(*first) + uint32(i) //nolint:gosec
 		name := fmt.Sprintf("Virtual Sensor %d", instance)
 		vd, err := vnet.AddDevice(gateway.VirtualDeviceConfig{
-			Device:    newDevice(instance, name),
+			Device:    newDevice(instance, name, "Virtual sensor"),
 			EnableCOV: true,
 		})
 		if err != nil {

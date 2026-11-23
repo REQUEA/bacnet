@@ -33,6 +33,11 @@ func (p *Port) SetDatalinkPort(e linklayer.DatalinkPort) {
 	p.datalinkPort = e
 }
 
+// DatalinkPort returns the datalink the port sends and receives through.
+func (p *Port) DatalinkPort() linklayer.DatalinkPort {
+	return p.datalinkPort
+}
+
 func (p *Port) SetPortInfo(portInfo []byte) {
 	p.portInfo = portInfo
 }
@@ -278,6 +283,37 @@ func NewRejectMessageToNetworkNPDU(reason RejectReason, dnet bacnet.NetworkNumbe
 	result := NewNPDU().SetNetworkMessageType(RejectMessageToNetwork)
 	result.data = []byte{byte(reason), byte(dnet >> 8), byte(dnet & 0xff)}
 	return result
+}
+
+// NewNetworkNumberIsNPDU builds a Network-Number-Is for network n. configured
+// tells whether the number was configured, rather than learned from another
+// Network-Number-Is.
+func NewNetworkNumberIsNPDU(n bacnet.NetworkNumber, configured bool) *NPDU {
+	result := NewNPDU().SetNetworkMessageType(NetworkNumberIs)
+	var flag byte
+	if configured {
+		flag = 1
+	}
+	result.data = []byte{byte(n >> 8), byte(n & 0xff), flag}
+	return result
+}
+
+// parseNetworkNumberIs returns the network number and the configured flag of
+// a Network-Number-Is.
+func parseNetworkNumberIs(npdu *NPDU) (bacnet.NetworkNumber, bool, error) {
+	if len(npdu.data) < 3 {
+		return 0, false, fmt.Errorf("malformed Network-Number-Is payload: % x", npdu.data)
+	}
+	return bacnet.NetworkNumber(binary.BigEndian.Uint16(npdu.data[:2])), npdu.data[2] == 1, nil
+}
+
+// isLocalOnly reports whether npdu is a network message that is only valid on
+// the local network: What-Is-Network-Number and Network-Number-Is are sent
+// with a local broadcast, never routed, and ignored when they carry SNET or
+// DNET.
+func isLocalOnly(npdu *NPDU) bool {
+	return npdu.IsNetworkMessage() &&
+		(npdu.NetworkMessageType == WhatIsNetworkNumber || npdu.NetworkMessageType == NetworkNumberIs)
 }
 
 func (npdu *NPDU) String() string {

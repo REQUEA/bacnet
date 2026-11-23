@@ -1,6 +1,7 @@
 package encoding
 
 import (
+	"bytes"
 	"reflect"
 	"slices"
 	"testing"
@@ -381,5 +382,47 @@ func TestBitStringSetBit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestOctetString(t *testing.T) {
+	for _, c := range []struct {
+		value []byte
+		want  []byte
+	}{
+		{nil, []byte{0x60}},
+		{[]byte{1, 2, 3}, []byte{0x63, 1, 2, 3}},
+		{[]byte{1, 2, 3, 4, 5, 6}, []byte{0x65, 0x06, 1, 2, 3, 4, 5, 6}},
+	} {
+		got, _ := NewOctetString(c.value).MarshalPrimitive()
+		if !bytes.Equal(got, c.want) {
+			t.Errorf("MarshalPrimitive(% x) = % x, want % x", c.value, got, c.want)
+		}
+		var o OctetString
+		rest, err := o.Unmarshal(append(got, 0xAA))
+		if err != nil || !bytes.Equal(o.Value(), c.value) || !bytes.Equal(rest, []byte{0xAA}) {
+			t.Errorf("Unmarshal(% x) = % x, rest % x, %v", got, o.Value(), rest, err)
+		}
+	}
+	if tagged, _ := NewOctetString([]byte{9}).MarshalTagged(2); !bytes.Equal(tagged, []byte{0x29, 9}) {
+		t.Errorf("MarshalTagged = % x", tagged)
+	}
+	var o OctetString
+	if _, err := o.Unmarshal([]byte{0x21, 0x05}); err == nil {
+		t.Error("unsigned accepted as an octet string")
+	}
+}
+
+func TestBACnetArrayFiltered(t *testing.T) {
+	a := NewBACnetArray[*Enumerated]()
+	for _, v := range []uint32{1, 2, 3} {
+		a.Append(NewEnumerated(v))
+	}
+	f := a.Filtered(func(e *Enumerated) bool { return e.Value() != 2 })
+	if f.Len() != 2 || a.Len() != 3 {
+		t.Fatalf("filtered len %d, original len %d", f.Len(), a.Len())
+	}
+	if e, _ := f.Get(2); e.Value() != 3 {
+		t.Errorf("second element = %d, want 3", e.Value())
 	}
 }

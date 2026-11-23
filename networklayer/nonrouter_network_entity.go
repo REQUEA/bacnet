@@ -14,8 +14,11 @@ import (
 type NonRouterNetworkEntity struct {
 	CommonNetworkEntity
 	port *Port
-	// defaultRouter is guarded by CommonNetworkEntity.routingMu.
-	defaultRouter bacnet.MAC
+	// defaultRouter, networkNumber and networkNumberQuality are guarded by
+	// CommonNetworkEntity.routingMu.
+	defaultRouter        bacnet.MAC
+	networkNumber        bacnet.NetworkNumber
+	networkNumberQuality bacnet.NetworkNumberQualityValue
 }
 
 func NewNonRouterNetworkEntity(p *Port) *NonRouterNetworkEntity {
@@ -37,6 +40,10 @@ func (ne *NonRouterNetworkEntity) NUnitDataIndication(sport *Port, _ bacnet.MAC,
 		return err
 	}
 	logger.Trace("Handle(", sport.ID, ", ", npdu, ")")
+	if isLocalOnly(npdu) && (npdu.IsDestPresent() || npdu.IsSourcePresent()) {
+		logger.Trace("ignoring routed ", npdu.NetworkMessageType)
+		return nil
+	}
 	if !npdu.IsDestPresent() || npdu.Destination.Network == bacnet.BroadcastDNET {
 		if npdu.IsNetworkMessage() {
 			logger.Trace("Handle: network message payload")
@@ -64,6 +71,14 @@ func (ne *NonRouterNetworkEntity) handleNetworkLayerMessage(sport *Port, sadr ba
 	switch npdu.NetworkMessageType {
 	case IAmRouterToNetwork:
 		return ne.handleIAmRouterToNetwork(sport, sadr, npdu)
+	case WhatIsNetworkNumber:
+		n, quality := ne.NetworkNumber()
+		if quality == bacnet.NetworkNumberUnknown {
+			return nil // a device that does not know the number stays silent
+		}
+		return ne.port.Broadcast(NewNetworkNumberIsNPDU(n, quality == bacnet.NetworkNumberConfigured))
+	case NetworkNumberIs:
+		return ne.handleNetworkNumberIs(sadr, npdu)
 	default:
 		logger.Trace(npdu.NetworkMessageType, " is not supported")
 	}
@@ -161,6 +176,45 @@ func (ne *NonRouterNetworkEntity) SetDefaultRouter(mac bacnet.MAC) {
 	ne.routingMu.Lock()
 	defer ne.routingMu.Unlock()
 	ne.defaultRouter = mac
+}
+
+// SetNetworkNumber configures the number of the local network. The device
+// then answers What-Is-Network-Number with it.
+func (ne *NonRouterNetworkEntity) SetNetworkNumber(n bacnet.NetworkNumber) {
+	ne.routingMu.Lock()
+	defer ne.routingMu.Unlock()
+	ne.networkNumber = n
+	ne.networkNumberQuality = bacnet.NetworkNumberConfigured
+}
+
+// NetworkNumber returns the number of the local network and how it was
+// obtained: configured with SetNetworkNumber, learned from a
+// Network-Number-Is, or unknown.
+func (ne *NonRouterNetworkEntity) NetworkNumber() (bacnet.NetworkNumber, bacnet.NetworkNumberQualityValue) {
+	ne.routingMu.RLock()
+	defer ne.routingMu.RUnlock()
+	return ne.networkNumber, ne.networkNumberQuality
+}
+
+// handleNetworkNumberIs learns the local network number, unless it was
+// configured.
+func (ne *NonRouterNetworkEntity) handleNetworkNumberIs(sadr bacnet.MAC, npdu *NPDU) error {
+	n, _, err := parseNetworkNumberIs(npdu)
+	if err != nil {
+		return err
+	}
+	ne.routingMu.Lock()
+	defer ne.routingMu.Unlock()
+	if ne.networkNumberQuality == bacnet.NetworkNumberConfigured {
+		if n != ne.networkNumber {
+			logger.Error("Network-Number-Is ", n, " from ", sadr,
+				", the local network number is configured as ", ne.networkNumber)
+		}
+		return nil
+	}
+	ne.networkNumber = n
+	ne.networkNumberQuality = bacnet.NetworkNumberLearned
+	return nil
 }
 
 // DefaultRouter returns the default router MAC, or nil if none is set.

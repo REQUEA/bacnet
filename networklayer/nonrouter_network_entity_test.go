@@ -147,3 +147,87 @@ func TestNonRouterLearnedRouteOverridesDefaultRouter(t *testing.T) {
 	}
 	routerB.expectNone(t)
 }
+
+// newNetworkNumberFixture builds a non-router station (MAC 01) and a station
+// (MAC FE) that sends to it and captures what it broadcasts.
+func newNetworkNumberFixture(t *testing.T) (*NonRouterNetworkEntity, *linklayer.VirtualPort, npduCapture) {
+	t.Helper()
+	vnet, err := linklayer.NewVirtualNetwork(linklayer.VirtualNetworkConfig{MACLength: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(vnet.Close)
+	vp, _ := vnet.AddPort([]byte{0x01})
+	port := NewPort(1, 0, vp)
+	ne := NewNonRouterNetworkEntity(port)
+	port.SetNetworkEntity(ne)
+	vp.SetNPDUHandler(port)
+	vp.Start()
+
+	station, _ := vnet.AddPort([]byte{0xFE})
+	c := make(npduCapture, 8)
+	station.SetNPDUHandler(c)
+	station.Start()
+	return ne, station, c
+}
+
+func sendFrom(t *testing.T, station *linklayer.VirtualPort, npdu *NPDU) {
+	t.Helper()
+	b, err := npdu.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := station.Send(b, []byte{0x01}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNonRouterNetworkNumber(t *testing.T) {
+	ne, station, rx := newNetworkNumberFixture(t)
+	whatIs := func() *NPDU { return NewNPDU().SetNetworkMessageType(WhatIsNetworkNumber) }
+
+	t.Run("unknown: no answer", func(t *testing.T) {
+		if n, q := ne.NetworkNumber(); n != 0 || q != bacnet.NetworkNumberUnknown {
+			t.Fatalf("initial network number %d, quality %d", n, q)
+		}
+		sendFrom(t, station, whatIs())
+		rx.expectNone(t)
+	})
+	t.Run("learned from Network-Number-Is", func(t *testing.T) {
+		sendFrom(t, station, NewNetworkNumberIsNPDU(7, true))
+		deadline := time.Now().Add(time.Second)
+		for {
+			if n, q := ne.NetworkNumber(); n == 7 && q == bacnet.NetworkNumberLearned {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("network number 7 not learned")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		sendFrom(t, station, whatIs())
+		if is := rx.expect(t); is.NetworkMessageType != NetworkNumberIs || !bytes.Equal(is.data, []byte{0x00, 0x07, 0x00}) {
+			t.Errorf("answer %v with % x, want Network-Number-Is 00 07 00 (learned)", is.NetworkMessageType, is.data)
+		}
+	})
+	t.Run("routed messages are ignored", func(t *testing.T) {
+		sendFrom(t, station, whatIs().SetSource(&bacnet.BACnetAddress{Network: 5, Mac: &linklayer.VirtualMAC{9}}))
+		sendFrom(t, station, whatIs().SetDest(&bacnet.BACnetAddress{Network: bacnet.BroadcastDNET}))
+		sendFrom(t, station, NewNetworkNumberIsNPDU(8, true).SetSource(&bacnet.BACnetAddress{Network: 5, Mac: &linklayer.VirtualMAC{9}}))
+		rx.expectNone(t)
+		if n, _ := ne.NetworkNumber(); n != 7 {
+			t.Errorf("network number changed to %d by a routed Network-Number-Is", n)
+		}
+	})
+	t.Run("configured", func(t *testing.T) {
+		ne.SetNetworkNumber(1001)
+		sendFrom(t, station, NewNetworkNumberIsNPDU(9, true))
+		sendFrom(t, station, whatIs())
+		if is := rx.expect(t); !bytes.Equal(is.data, []byte{0x03, 0xe9, 0x01}) {
+			t.Errorf("answer % x, want 03 e9 01 (configured)", is.data)
+		}
+		if n, q := ne.NetworkNumber(); n != 1001 || q != bacnet.NetworkNumberConfigured {
+			t.Errorf("configured number replaced: %d, quality %d", n, q)
+		}
+	})
+}
