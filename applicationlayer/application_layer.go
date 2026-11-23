@@ -142,6 +142,7 @@ func (ae *ApplicationEntity) removeServerTransaction(id *TransactionID) *ServerT
 		if ae.ServerTransactions[i] != nil && ae.ServerTransactions[i].ID.Equal(id) {
 			result := ae.ServerTransactions[i]
 			ae.ServerTransactions[i] = nil
+			result.finish()
 			return result
 		}
 	}
@@ -190,6 +191,7 @@ func (ae *ApplicationEntity) removeClientTransaction(id *TransactionID) *ClientT
 		if ae.ClientTransactions[i] != nil && ae.ClientTransactions[i].ID.Equal(id) {
 			result := ae.ClientTransactions[i]
 			ae.ClientTransactions[i] = nil
+			result.finish()
 			return result
 		}
 	}
@@ -700,6 +702,9 @@ func (ae *ApplicationEntity) SendConfServResponse(
 	if tr == nil {
 		return fmt.Errorf("SendConfServResponse: no server transaction for invokeID=%d source=%s", invokeID, source)
 	}
+	if !tr.claimReply() {
+		return fmt.Errorf("SendConfServResponse invokeID=%d source=%s: %w", invokeID, source, ErrReplyTimedOut)
+	}
 	logger.Tracef("send confirmed-service-response service=%v invokeID=%d to %s len=%d", serviceChoice, invokeID, source, len(data))
 	tr.RequestTimer.Stop()
 
@@ -767,6 +772,9 @@ func (ae *ApplicationEntity) SendErrorResponse(
 	transactionID := NewTransactionID(source, invokeID)
 	tr := ae.getServerTransaction(&transactionID)
 	if tr != nil {
+		if !tr.claimReply() {
+			return fmt.Errorf("SendErrorResponse invokeID=%d source=%s: %w", invokeID, source, ErrReplyTimedOut)
+		}
 		tr.RequestTimer.Stop()
 		ae.removeServerTransaction(&transactionID)
 	}

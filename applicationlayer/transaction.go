@@ -71,23 +71,30 @@ func NewTransactionTimer(value time.Duration, onTimeout func()) *TransactionTime
 }
 
 func (t *TransactionTimer) Start() {
+	// Locked so that the callback, Stop and Restart see the timer.
+	t.Lock()
+	defer t.Unlock()
 	if t.timer != nil {
 		logger.Error("transaction timer already started")
 		return
 	}
 	t.timer = time.AfterFunc(t.value, func() {
 		t.Lock()
-		defer t.Unlock()
 		if t.stopped {
+			t.Unlock()
 			return
 		}
 		if t.restarted {
 			// Restart was called while this routine was started
 			t.restarted = false
+			t.Unlock()
 			return
 		}
-		t.onTimeout()
 		t.stopped = true
+		t.Unlock()
+		// Called without the lock: onTimeout may end the transaction,
+		// which stops this timer.
+		t.onTimeout()
 	})
 }
 
@@ -151,21 +158,70 @@ type Transaction struct {
 	serviceLayer        ServiceHandler
 	segments            []*Segment
 	events              chan TransactionEvent
+	// done is closed when the transaction ends, which stops its goroutine
+	// and makes PushEvent drop further events.
+	done     chan struct{}
+	doneOnce sync.Once
+}
+
+// newTransaction returns the common part of a client or server transaction.
+func newTransaction(id *TransactionID) Transaction {
+	return Transaction{
+		ID:     id,
+		events: make(chan TransactionEvent, 16),
+		done:   make(chan struct{}),
+	}
 }
 
 func (t *Transaction) InWindow(seqA, seqB uint) bool {
 	return ((seqA - seqB) % 256) < t.ActualWindowSize
 }
 
+// Start runs the transaction's events, one at a time, until the transaction
+// ends.
 func (t *Transaction) Start() {
 	go func() {
-		for e := range t.events {
-			e.Exec()
+		defer func() { logger.Trace("end of transaction ", t.ID.String()) }()
+		for {
+			// An event that ended the transaction is the last one run,
+			// even if others are queued.
+			select {
+			case <-t.done:
+				return
+			default:
+			}
+			select {
+			case e := <-t.events:
+				e.Exec()
+			case <-t.done:
+				return
+			}
 		}
-		logger.Trace("end of transaction ", t.ID.String())
 	}()
 }
 
+// PushEvent queues an event for the transaction. Events pushed after the
+// transaction has ended are dropped.
 func (t *Transaction) PushEvent(e TransactionEvent) {
-	t.events <- e
+	select {
+	case t.events <- e:
+	case <-t.done:
+	}
+}
+
+// finish ends the transaction: its goroutine stops and its timers are
+// stopped. It is called when the transaction is removed from the application
+// entity, and can be called more than once.
+func (t *Transaction) finish() {
+	t.doneOnce.Do(func() {
+		// Close done first: a timer callback blocked in PushEvent on a full
+		// queue holds the timer lock that Stop needs.
+		close(t.done)
+		if t.RequestTimer != nil {
+			t.RequestTimer.Stop()
+		}
+		if t.SegmentTimer != nil {
+			t.SegmentTimer.Stop()
+		}
+	})
 }

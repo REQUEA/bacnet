@@ -35,10 +35,7 @@ type ClientTransaction struct {
 
 func NewClientTransaction(id *TransactionID) *ClientTransaction {
 	result := &ClientTransaction{
-		Transaction: Transaction{
-			ID:     id,
-			events: make(chan TransactionEvent, 16),
-		},
+		Transaction: newTransaction(id),
 	}
 	result.state = &ClientTransactionIdleState{
 		transaction: result,
@@ -158,11 +155,11 @@ func (t *ClientTransaction) fillWindow() {
 }
 
 func (t *ClientTransaction) OnRequestTimerFired() {
-	t.events <- &clientRequestTimerEvent{transaction: t}
+	t.PushEvent(&clientRequestTimerEvent{transaction: t})
 }
 
 func (t *ClientTransaction) OnSegmentTimerFired() {
-	t.events <- &clientSegmentTimerEvent{transaction: t}
+	t.PushEvent(&clientSegmentTimerEvent{transaction: t})
 }
 
 type clientRequestTimerEvent struct {
