@@ -1,6 +1,9 @@
 package applicationlayer
 
 import (
+	"errors"
+	"sync/atomic"
+
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/logger"
 	"github.com/REQUEA/bacnet/networklayer"
@@ -12,8 +15,11 @@ type ServerTransactionState interface {
 	HandleSegmentAckPdu(*SegmentAckHeader)
 	HandleAbortPdu(int)
 	OnSegmentTimerFired()
-	OnRequestTimerFired()
 }
+
+// ErrReplyTimedOut is returned when the service answers a request after the
+// server transaction gave up waiting and aborted it.
+var ErrReplyTimedOut = errors.New("the request was aborted: the reply came too late")
 
 type ServerTransaction struct {
 	Transaction
@@ -27,14 +33,37 @@ type ServerTransaction struct {
 	// Consistency state (set from the first segment)
 	initialMaxSegs int
 	initialMaxResp int
+
+	// replied is set by whichever ends the wait for the service first: its
+	// reply, or the request timer.
+	replied atomic.Bool
+	// timedOut is set when the request timer won over the reply.
+	timedOut atomic.Bool
+}
+
+// indicateRequest starts the request timer and gives the complete request to
+// the service, which replies before returning. If the timer aborted the
+// request meanwhile, the transaction ends when the service returns: keeping it
+// until then lets the late reply be refused with ErrReplyTimedOut, and keeps
+// a new request reusing the invoke ID from getting that reply.
+func (t *ServerTransaction) indicateRequest(ind *APDUIndication, choice bacnet.BACnetConfirmedServiceChoice) {
+	t.RequestTimer.Start()
+	t.serviceLayer.HandleConfServIndication(ind, choice)
+	if t.timedOut.Load() {
+		t.applicationEntity.removeServerTransaction(t.ID)
+	}
+}
+
+// claimReply reports whether the caller is the first to end the wait for the
+// service's reply. The service's reply and the request timer both call it, on
+// different goroutines; only the first one acts.
+func (t *ServerTransaction) claimReply() bool {
+	return t.replied.CompareAndSwap(false, true)
 }
 
 func NewServerTransaction(id *TransactionID) *ServerTransaction {
 	result := &ServerTransaction{
-		Transaction: Transaction{
-			ID:     id,
-			events: make(chan TransactionEvent, 16),
-		},
+		Transaction: newTransaction(id),
 	}
 	result.state = &ServerTransactionIdleState{
 		transaction: result,
@@ -75,15 +104,41 @@ func (e *ServerSegmentTimerEvent) Exec() {
 }
 
 func (t *ServerTransaction) OnSegmentTimerFired() {
-	t.events <- &ServerSegmentTimerEvent{
+	t.PushEvent(&ServerSegmentTimerEvent{
 		transaction: t,
-	}
+	})
 }
 
+// OnRequestTimerFired is called on the timer's goroutine when the service did
+// not reply within APDU_Timeout. The service may still be running on the
+// transaction's goroutine, so this touches only what does not change after
+// the request was received; claimReply decides between the reply and the
+// timeout. The client gets an Abort, and a later reply from the service is not
+// sent. The transaction ends when the service returns (indicateRequest).
 func (t *ServerTransaction) OnRequestTimerFired() {
-	if t.state != nil {
-		t.state.OnRequestTimerFired()
+	if !t.claimReply() {
+		return // the service replied in time
 	}
+	t.timedOut.Store(true)
+	abortPdu := AbortHeader{
+		SentByServer: true,
+		InvokeID:     uint8(t.ID.InvokeID), //nolint:gosec
+		AbortReason:  uint8(bacnet.AbortApplicationExceededReplyTime),
+	}
+	abortBytes, err := abortPdu.Marshal()
+	if err != nil {
+		logger.Error("could not marshal abort-pdu: ", err)
+	} else if err := t.applicationEntity.networkEntity.NUnitDataRequest(
+		t.Source, false, networklayer.NormalPriority, abortBytes,
+	); err != nil {
+		logger.Error("could not send abort: ", err)
+	}
+	indication := APDUIndication{
+		Source:        t.Source,
+		ExpectedReply: false,
+		InvokeID:      t.ID.InvokeID,
+	}
+	t.serviceLayer.HandleAbortIndication(&indication, 0, uint8(bacnet.AbortApplicationExceededReplyTime))
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -116,9 +171,8 @@ func (s *ServerTransactionIdleState) HandleConfirmedServiceRequestPdu(
 			InvokeID:      tr.ID.InvokeID,
 			Data:          serviceRequest,
 		}
-		tr.RequestTimer.Start()
 		tr.state = &ServerTransactionAwaitResponseState{transaction: tr}
-		tr.serviceLayer.HandleConfServIndication(&apduInd, header.ServiceChoice)
+		tr.indicateRequest(&apduInd, header.ServiceChoice)
 		return
 	}
 	// TODO add case where segmentation is not supported
@@ -204,10 +258,6 @@ func (s *ServerTransactionIdleState) HandleConfirmedServiceRequestPdu(
 }
 
 func (s *ServerTransactionIdleState) OnSegmentTimerFired() {
-	// nothing to do
-}
-
-func (s *ServerTransactionIdleState) OnRequestTimerFired() {
 	// nothing to do
 }
 
@@ -331,9 +381,8 @@ func (s *ServerTransactionSegmentedRequestState) HandleConfirmedServiceRequestPd
 			// Transition to AwaitResponse BEFORE calling the service layer so that
 			// SendConfServResponse (called from within HandleConfServIndication) can
 			// change the state further without being overwritten on return.
-			tr.RequestTimer.Start()
 			tr.state = &ServerTransactionAwaitResponseState{transaction: tr}
-			tr.serviceLayer.HandleConfServIndication(&apduInd, header.ServiceChoice)
+			tr.indicateRequest(&apduInd, header.ServiceChoice)
 		} else {
 			// Check DuplicateWindow()
 			if tr.DuplicateInWindow(header.SequenceNumber) {
@@ -422,10 +471,6 @@ func (s *ServerTransactionSegmentedRequestState) OnSegmentTimerFired() {
 	tr.applicationEntity.removeServerTransaction(tr.ID)
 }
 
-func (s *ServerTransactionSegmentedRequestState) OnRequestTimerFired() {
-	// nothing to do
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 // AWAIT_RESPONSE State
 ////////////////////////////////////////////////////////////////////////////////
@@ -469,37 +514,6 @@ func (s *ServerTransactionAwaitResponseState) HandleConfirmedServiceRequestPdu(
 
 func (s *ServerTransactionAwaitResponseState) OnSegmentTimerFired() {
 	// nothing to do
-}
-
-func (s *ServerTransactionAwaitResponseState) OnRequestTimerFired() {
-	// Timeout
-	tr := s.transaction
-
-	abortPdu := AbortHeader{
-		SentByServer: true,
-		InvokeID:     uint8(tr.ID.InvokeID), //nolint:gosec
-		AbortReason:  uint8(bacnet.AbortApplicationExceededReplyTime),
-	}
-	abortBytes, err := abortPdu.Marshal()
-	if err != nil {
-		logger.Error("could not marshal abort-pdu: ", err)
-		tr.applicationEntity.removeServerTransaction(tr.ID)
-		return
-	}
-	if err := tr.applicationEntity.networkEntity.NUnitDataRequest(
-		tr.Source, false, networklayer.NormalPriority,
-		abortBytes,
-	); err != nil {
-		logger.Error("could not send abort: ", err)
-	}
-
-	// TODO send ABORT.indication to the user layer
-	indication := APDUIndication{
-		Source:        tr.Source,
-		ExpectedReply: false,
-	}
-	tr.serviceLayer.HandleAbortIndication(&indication, 0, uint8(bacnet.AbortApplicationExceededReplyTime))
-	// TODO: discard transaction?
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -629,8 +643,4 @@ func (s *ServerTransactionSegmentedResponseState) OnSegmentTimerFired() {
 		tr.SegmentTimer.Stop()
 		tr.applicationEntity.removeServerTransaction(tr.ID)
 	}
-}
-
-func (s *ServerTransactionSegmentedResponseState) OnRequestTimerFired() {
-	// nothing to do
 }
