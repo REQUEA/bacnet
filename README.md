@@ -78,7 +78,11 @@ vd, err := vnet.AddDevice(gateway.VirtualDeviceConfig{
 ai := objectmodel.NewAnalogInputObject(1, "Energy", bacnet.KilowattHours)
 err = vd.AddObject(ai)
 
-gw.Start() // starts the router and sends I-Am for every virtual device
+// Optional: a device for the router itself, reachable on every port.
+// Must be set before Start.
+rd, err := gw.SetRouterDevice(routerDevice)
+
+gw.Start() // starts the router and sends I-Am for every device
 
 // Later, when the field value changes:
 ai.SetPresentValue(v)
@@ -94,6 +98,14 @@ vd.Services().CheckAndNotifyCOV(ai, bacnet.PresentValue)
   Set `VirtualDeviceConfig.MAC` to choose it yourself.
 - `vd.Services()` is the device's own service handler: use it for COV, or to
   act as a client on behalf of the device.
+- Each virtual device gets a Network_Port object (instance 1) describing its
+  virtual network, unless it already has one.
+- The router device has one Network_Port object per router port, whose
+  instance is the port ID; BACnet/IP ports also get their IP properties. They
+  follow the virtual networks as they are added and removed. After adding or
+  removing other ports directly on the router, call `rd.UpdateNetworkPorts()`.
+- The router and the virtual devices answer What-Is-Network-Number with
+  Network-Number-Is.
 - Clients must use a **global** (or directed) Who-Is to discover virtual
   devices. A local broadcast Who-Is on the BACnet/IP network is, correctly,
   not forwarded by the router to the virtual network.
@@ -217,10 +229,11 @@ go run ./main/virtual_gateway -ip 192.168.1.10 -prefix 24 -vnet 1001 -devices 3
 ```
 
 The devices appear on the BACnet/IP network as instances 2001, 2002 and 2003 on
-network 1001, behind this router.
+network 1001, behind this router. The router itself is device 2000, on the
+BACnet/IP network.
 
 Flags: `-ip`, `-port`, `-prefix`, `-net` (BACnet/IP network number), `-vnet`
-(virtual network number), `-devices`, `-first-instance`
+(virtual network number), `-devices`, `-first-instance`, `-router-instance`
 
 ## Complex Device
 

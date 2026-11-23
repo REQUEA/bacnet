@@ -69,6 +69,27 @@ func (db *ObjectDatabase) AddObject(device *Device, obj Object) error {
 	return nil
 }
 
+// RemoveObject removes the object with the given type and instance from the
+// database and from its device's Object_List. Device objects cannot be
+// removed this way.
+func (db *ObjectDatabase) RemoveObject(objType bacnet.ObjectType, instance uint32) error {
+	if objType == bacnet.BacnetDevice {
+		return fmt.Errorf("device object %d cannot be removed", instance)
+	}
+	key := uint32(objType)<<22 | instance&0x3fffff
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	obj, ok := db.objectsByKey[key]
+	if !ok {
+		return fmt.Errorf("object %d:%d not in database", objType, instance)
+	}
+	if owner := obj.GetOwner(); owner != nil {
+		owner.removeObject(obj)
+	}
+	delete(db.objectsByKey, key)
+	return nil
+}
+
 // AddDevice registers a local device. Returns an error if a device with the same
 // device-object instance is already registered.
 func (db *ObjectDatabase) AddDevice(device *Device) error {

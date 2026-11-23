@@ -18,9 +18,15 @@
 //	vnet, _ := gw.AddVirtualNetwork(gateway.VirtualNetworkConfig{PortID: 2, Network: 1001})
 //	vd, _ := vnet.AddDevice(gateway.VirtualDeviceConfig{Device: dev})
 //	_ = vd.AddObject(ai)
+//	_, _ = gw.SetRouterDevice(routerDev)        // optional, before Start
 //	gw.Start()                                  // instead of router.Start()
 //
 // Virtual networks and devices can be added and removed before or after Start.
+//
+// Each virtual device gets a Network_Port object (instance 1) describing its
+// virtual network. The router itself can be given a device with
+// SetRouterDevice; it then answers BACnet requests on every port, and has one
+// Network_Port object per router port.
 package gateway
 
 import (
@@ -47,6 +53,8 @@ var (
 	ErrUnknownDevice     = errors.New("no such virtual device")
 	ErrNetworkRemoved    = errors.New("virtual network has been removed")
 	ErrMACTooShort       = errors.New("device instance does not fit in the virtual MAC")
+	ErrStarted           = errors.New("gateway already started")
+	ErrRouterDeviceSet   = errors.New("router device already set")
 )
 
 // Gateway manages the virtual networks behind a router.
@@ -54,10 +62,11 @@ type Gateway struct {
 	router      *networklayer.RouterNetworkEntity
 	remoteCache *objectmodel.RemoteDeviceCache
 
-	mu        sync.Mutex
-	networks  map[bacnet.NetworkNumber]*VirtualNetwork
-	instances map[uint32]struct{}
-	started   bool
+	mu           sync.Mutex
+	networks     map[bacnet.NetworkNumber]*VirtualNetwork
+	instances    map[uint32]struct{}
+	started      bool
+	routerDevice *RouterDevice
 }
 
 // New creates a gateway around router. Physical ports are added to the
@@ -89,9 +98,14 @@ func (g *Gateway) Start() {
 	}
 	g.started = true
 	networks := g.networkList()
+	rd := g.routerDevice
 	g.mu.Unlock()
 
 	g.router.Start()
+	if rd != nil {
+		rd.UpdateNetworkPorts()
+		rd.announce()
+	}
 	for _, vn := range networks {
 		for _, d := range vn.Devices() {
 			d.announce()
@@ -167,6 +181,9 @@ func (g *Gateway) AddVirtualNetwork(cfg VirtualNetworkConfig) (*VirtualNetwork, 
 		devices:   make(map[uint32]*VirtualDevice),
 	}
 	g.networks[cfg.Network] = vn
+	if g.routerDevice != nil {
+		g.routerDevice.UpdateNetworkPorts()
+	}
 	return vn, nil
 }
 
@@ -188,13 +205,17 @@ func (g *Gateway) RemoveVirtualNetwork(n bacnet.NetworkNumber) error {
 	devices := vn.devices
 	vn.devices = make(map[uint32]*VirtualDevice)
 	vn.mu.Unlock()
-	for instance := range devices {
+	for instance, d := range devices {
+		d.removeNetworkPort()
 		g.releaseInstance(instance)
 	}
 	if err := g.router.RemovePort(vn.portID); err != nil {
 		logger.Error("gateway: removing router port ", vn.portID, ": ", err)
 	}
 	vn.vnet.Close()
+	if rd := g.getRouterDevice(); rd != nil {
+		rd.UpdateNetworkPorts()
+	}
 	return nil
 }
 
@@ -318,6 +339,7 @@ func (vn *VirtualNetwork) addDevice(cfg VirtualDeviceConfig, instance uint32, ma
 	nlPort := networklayer.NewPort(1, int(vn.number), vp)
 	ne := networklayer.NewNonRouterNetworkEntity(nlPort)
 	ne.SetDefaultRouter(vn.RouterMAC())
+	ne.SetNetworkNumber(vn.number)
 	nlPort.SetNetworkEntity(ne)
 	vp.SetNPDUHandler(nlPort)
 
@@ -331,6 +353,19 @@ func (vn *VirtualNetwork) addDevice(cfg VirtualDeviceConfig, instance uint32, ma
 	if err := db.AddDevice(cfg.Device); err != nil {
 		vn.vnet.RemovePort(mac)
 		return nil, err
+	}
+	var np *objectmodel.NetworkPortObject
+	if !hasNetworkPort(cfg.Device) {
+		np = objectmodel.NewNetworkPortObject(1, fmt.Sprintf("Virtual network %d", vn.number), objectmodel.NetworkPortConfig{
+			NetworkType:   bacnet.NetworkTypeVirtual,
+			NetworkNumber: vn.number,
+			MACAddress:    mac,
+			APDULength:    vp.MaxPDULength(),
+		})
+		if err := db.AddObject(cfg.Device, np); err != nil {
+			vn.vnet.RemovePort(mac)
+			return nil, fmt.Errorf("network port object: %w", err)
+		}
 	}
 	sh := servicelayer.NewServiceHandler(ae, db)
 	if cfg.EnableCOV {
@@ -346,6 +381,7 @@ func (vn *VirtualNetwork) addDevice(cfg VirtualDeviceConfig, instance uint32, ma
 		ae:       ae,
 		db:       db,
 		sh:       sh,
+		port:     np,
 	}
 	vn.devices[instance] = d
 	vp.Start()
@@ -365,6 +401,7 @@ func (vn *VirtualNetwork) RemoveDevice(instance uint32) error {
 	if !ok {
 		return fmt.Errorf("%w: %d", ErrUnknownDevice, instance)
 	}
+	d.removeNetworkPort()
 	vn.gateway.releaseInstance(instance)
 	return nil
 }
@@ -398,6 +435,7 @@ type VirtualDevice struct {
 	ae       *applicationlayer.ApplicationEntity
 	db       *objectmodel.ObjectDatabase
 	sh       *servicelayer.ServiceHandler
+	port     *objectmodel.NetworkPortObject // created by the gateway, or nil
 }
 
 // Instance returns the device object instance.
@@ -419,6 +457,33 @@ func (d *VirtualDevice) Objects() objectmodel.ObjectModel { return d.db }
 // AddObject adds an object to the device.
 func (d *VirtualDevice) AddObject(obj objectmodel.Object) error {
 	return d.db.AddObject(d.device, obj)
+}
+
+// NetworkPort returns the Network_Port object the gateway created for the
+// device, or nil if the device already had one.
+func (d *VirtualDevice) NetworkPort() *objectmodel.NetworkPortObject { return d.port }
+
+// removeNetworkPort removes the Network_Port the gateway added, so that the
+// device can be added again, to this or another virtual network.
+func (d *VirtualDevice) removeNetworkPort() {
+	if d.port == nil {
+		return
+	}
+	if err := d.db.RemoveObject(bacnet.NetworkPort, 1); err != nil {
+		logger.Error("gateway: removing the Network_Port of device ", d.instance, ": ", err)
+	}
+}
+
+// hasNetworkPort reports whether dev already has a Network_Port object.
+func hasNetworkPort(dev *objectmodel.Device) bool {
+	for _, obj := range dev.Objects() {
+		if p := obj.GetProperty(bacnet.ObjectTypeProp); p != nil {
+			if e, ok := p.GetValue().(*encoding.Enumerated); ok && e.Value() == uint32(bacnet.NetworkPort) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Services returns the device's service handler, for client requests

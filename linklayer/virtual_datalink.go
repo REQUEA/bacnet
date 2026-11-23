@@ -243,6 +243,9 @@ func (p *VirtualPort) Mac() bacnet.MAC {
 func (p *VirtualPort) BroadcastMac() bacnet.MAC { return &VirtualMAC{} }
 func (p *VirtualPort) MaxPDULength() uint       { return p.network.maxPDULength }
 
+// NetworkType implements NetworkTyper: an Annex H virtual network.
+func (p *VirtualPort) NetworkType() bacnet.NetworkType { return bacnet.NetworkTypeVirtual }
+
 // Send transmits data to destMAC, or to every other station when destMAC is
 // empty. It never blocks: a full receive queue on the destination returns
 // ErrVirtualQueueFull for a unicast and is logged for a broadcast.

@@ -556,6 +556,49 @@ func (cs *CharacterString) Unmarshal(buf []byte) ([]byte, error) {
 	return remaining, nil
 }
 
+// OctetString represents a BACnet application-tagged octet string (tag 6).
+type OctetString struct {
+	value []byte
+}
+
+// NewOctetString returns an octet string holding a copy of b.
+func NewOctetString(b []byte) *OctetString { return &OctetString{value: append([]byte{}, b...)} }
+
+// Value returns the octets. The caller must not modify them.
+func (o *OctetString) Value() []byte { return o.value }
+
+func (o *OctetString) SetValue(b []byte) { o.value = append([]byte{}, b...) }
+
+func (o *OctetString) MarshalPrimitive() ([]byte, error) {
+	result := createTagLen(applicationTagOctetString, uint(len(o.value)))
+	return append(result, o.value...), nil
+}
+
+func (o *OctetString) MarshalTagged(tag uint) ([]byte, error) {
+	if tag > maxTagNumber {
+		return nil, fmt.Errorf("tag number %d out of range", tag)
+	}
+	result := createTagLen(byte(tag), uint(len(o.value)))
+	result[0] |= classMask
+	return append(result, o.value...), nil
+}
+
+func (o *OctetString) Unmarshal(buf []byte) ([]byte, error) {
+	if len(buf) == 0 {
+		return buf, fmt.Errorf("empty buffer")
+	}
+	tag := (buf[0] & tagNumberMask) >> tagNumberShift
+	if buf[0]&classMask == 0 && tag != applicationTagOctetString {
+		return buf, fmt.Errorf("expected octet string tag %d, got %d", applicationTagOctetString, tag)
+	}
+	data, remaining, err := parseVarLen(uint(tag), buf)
+	if err != nil {
+		return remaining, err
+	}
+	o.value = append([]byte{}, data...)
+	return remaining, nil
+}
+
 // BitString represents a BACnet application-tagged bit string (tag 8).
 type BitString struct {
 	unusedBits uint8
@@ -671,6 +714,18 @@ func (a *BACnetArray[T]) Appended(v T) *BACnetArray[T] {
 	elements := make([]T, len(a.elements), len(a.elements)+1)
 	copy(elements, a.elements)
 	return &BACnetArray[T]{elements: append(elements, v)}
+}
+
+// Filtered returns a new array holding the elements of a for which keep
+// returns true. a is not modified.
+func (a *BACnetArray[T]) Filtered(keep func(T) bool) *BACnetArray[T] {
+	elements := make([]T, 0, len(a.elements))
+	for _, e := range a.elements {
+		if keep(e) {
+			elements = append(elements, e)
+		}
+	}
+	return &BACnetArray[T]{elements: elements}
 }
 
 // Append adds one element to the end of the array.

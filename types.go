@@ -606,6 +606,72 @@ const (
 	EventStateLifeSafetyAlarm BACnetEventState = 5
 )
 
+// ReliabilityValue is the value of the Reliability property.
+type ReliabilityValue uint32
+
+const (
+	ReliabilityNoFaultDetected      ReliabilityValue = 0
+	ReliabilityNoSensor             ReliabilityValue = 1
+	ReliabilityOverRange            ReliabilityValue = 2
+	ReliabilityUnderRange           ReliabilityValue = 3
+	ReliabilityOpenLoop             ReliabilityValue = 4
+	ReliabilityShortedLoop          ReliabilityValue = 5
+	ReliabilityNoOutput             ReliabilityValue = 6
+	ReliabilityUnreliableOther      ReliabilityValue = 7
+	ReliabilityProcessError         ReliabilityValue = 8
+	ReliabilityMultiStateFault      ReliabilityValue = 9
+	ReliabilityConfigurationError   ReliabilityValue = 10
+	ReliabilityCommunicationFailure ReliabilityValue = 12
+)
+
+// NetworkType is the value of the Network_Type property of a Network_Port.
+type NetworkType uint32
+
+const (
+	NetworkTypeEthernet      NetworkType = 0
+	NetworkTypeARCNET        NetworkType = 1
+	NetworkTypeMSTP          NetworkType = 2
+	NetworkTypePTP           NetworkType = 3
+	NetworkTypeLonTalk       NetworkType = 4
+	NetworkTypeIPv4          NetworkType = 5
+	NetworkTypeZigbee        NetworkType = 6
+	NetworkTypeVirtual       NetworkType = 7
+	NetworkTypeIPv6          NetworkType = 9
+	NetworkTypeSerial        NetworkType = 10
+	NetworkTypeSecureConnect NetworkType = 11
+)
+
+// NetworkNumberQualityValue is the value of the Network_Number_Quality
+// property of a Network_Port.
+type NetworkNumberQualityValue uint32
+
+const (
+	NetworkNumberUnknown           NetworkNumberQualityValue = 0
+	NetworkNumberLearned           NetworkNumberQualityValue = 1
+	NetworkNumberLearnedConfigured NetworkNumberQualityValue = 2
+	NetworkNumberConfigured        NetworkNumberQualityValue = 3
+)
+
+// ProtocolLevelValue is the value of the Protocol_Level property of a
+// Network_Port.
+type ProtocolLevelValue uint32
+
+const (
+	ProtocolLevelPhysical             ProtocolLevelValue = 0
+	ProtocolLevelProtocol             ProtocolLevelValue = 1
+	ProtocolLevelBACnetApplication    ProtocolLevelValue = 2
+	ProtocolLevelNonBACnetApplication ProtocolLevelValue = 3
+)
+
+// IPMode is the value of the BACnet_IP_Mode property of a Network_Port.
+type IPMode uint32
+
+const (
+	IPModeNormal  IPMode = 0
+	IPModeForeign IPMode = 1
+	IPModeBBMD    IPMode = 2
+)
+
 // BACnetStatusFlag represents bit positions within the StatusFlags property.
 type BACnetStatusFlag uint
 

@@ -1,6 +1,7 @@
 package objectmodel
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/REQUEA/bacnet"
@@ -24,19 +25,48 @@ func (d *Device) DeviceObject() *DeviceObject {
 	return d.deviceObject
 }
 
-// addObject registers a non-device object with this device and appends its
-// identifier to the device object's ObjectList property.
+// addObject registers a non-device object with this device, appends its
+// identifier to the device object's Object_List and marks its type in
+// Protocol_Object_Types_Supported.
 // Duplicate checking is the caller's responsibility (done in ObjectDatabase.AddObject).
 func (d *Device) addObject(obj Object) {
 	obj.setOwner(d)
 	d.mu.Lock()
 	d.objects = append(d.objects, obj)
 	d.mu.Unlock()
-	if p := obj.GetProperty(bacnet.ObjectIdentifier); p != nil {
-		if id, ok := p.GetValue().(*encoding.BACnetObjectIdentifier); ok {
-			d.deviceObject.appendToObjectList(id)
-		}
+	if id := objectID(obj); id != nil {
+		d.deviceObject.appendToObjectList(id)
+		d.deviceObject.markObjectTypeSupported(bacnet.ObjectType(id.ObjType()))
 	}
+}
+
+// removeObject removes obj from this device and from Object_List.
+func (d *Device) removeObject(obj Object) {
+	d.mu.Lock()
+	d.objects = slices.DeleteFunc(d.objects, func(o Object) bool { return o == obj })
+	d.mu.Unlock()
+	obj.setOwner(nil)
+	if id := objectID(obj); id != nil {
+		d.deviceObject.removeFromObjectList(id)
+	}
+}
+
+// Objects returns the device's objects, the device object excluded, in the
+// order they were added.
+func (d *Device) Objects() []Object {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return slices.Clone(d.objects)
+}
+
+// objectID returns the Object_Identifier of obj, or nil if it has none.
+func objectID(obj Object) *encoding.BACnetObjectIdentifier {
+	p := obj.GetProperty(bacnet.ObjectIdentifier)
+	if p == nil {
+		return nil
+	}
+	id, _ := p.GetValue().(*encoding.BACnetObjectIdentifier)
+	return id
 }
 
 // GetObject returns the first object matching the given type and instance, or nil.
@@ -44,12 +74,8 @@ func (d *Device) GetObject(objType bacnet.ObjectType, instance uint32) Object {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	for _, obj := range d.objects {
-		p := obj.GetProperty(bacnet.ObjectIdentifier)
-		if p == nil {
-			continue
-		}
-		id, ok := p.GetValue().(*encoding.BACnetObjectIdentifier)
-		if !ok {
+		id := objectID(obj)
+		if id == nil {
 			continue
 		}
 		if id.ObjType() == uint16(objType) && id.Instance() == instance {
@@ -115,6 +141,7 @@ func NewDeviceObject(
 		properties[bacnet.MaxSegmentsAccepted] = NewUnsignedProperty(true, maxSegmentsAccepted)
 	}
 	properties[bacnet.ApduSegmentTimeout] = NewUnsignedProperty(false, 5000)
+	o.markObjectTypeSupported(bacnet.BacnetDevice)
 
 	return o
 }
@@ -127,4 +154,38 @@ func (o *DeviceObject) appendToObjectList(id *encoding.BACnetObjectIdentifier) {
 			return old.Appended(id)
 		})
 	}
+}
+
+// removeFromObjectList removes id from Object_List, replacing the list by a
+// copy like appendToObjectList.
+func (o *DeviceObject) removeFromObjectList(id *encoding.BACnetObjectIdentifier) {
+	if p, ok := o.GetProperty(bacnet.ObjectList).(*BACnetArrayProperty[*encoding.BACnetObjectIdentifier]); ok {
+		p.update(func(old *encoding.BACnetArray[*encoding.BACnetObjectIdentifier]) *encoding.BACnetArray[*encoding.BACnetObjectIdentifier] {
+			return old.Filtered(func(e *encoding.BACnetObjectIdentifier) bool {
+				return e.ObjType() != id.ObjType() || e.Instance() != id.Instance()
+			})
+		})
+	}
+}
+
+// markObjectTypeSupported sets the bit of t in Protocol_Object_Types_Supported,
+// so that the types of the objects the device holds are always listed.
+// Proprietary types, beyond the bit string, are left out.
+func (o *DeviceObject) markObjectTypeSupported(t bacnet.ObjectType) {
+	p, ok := o.GetProperty(bacnet.ProtocolObjectTypesSupported).(*BitStringProperty)
+	if !ok {
+		return
+	}
+	p.update(func(old *encoding.BitString) *encoding.BitString {
+		if uint(t) >= old.Len() || old.GetBit(uint(t)) {
+			return old
+		}
+		updated := encoding.NewBitStringLen(old.Len())
+		for bit := range old.Len() {
+			if old.GetBit(bit) {
+				updated.SetBit(bit)
+			}
+		}
+		return updated.SetBit(uint(t))
+	})
 }

@@ -89,6 +89,7 @@ See `main/complex_device` for a complete BACnet/IP device.
 | `NewIntegerValueObject(instance, name, initial, units)` | Integer Value | Present_Value (INTEGER), Status_Flags, Event_State, Out_Of_Service, Units |
 | `NewCharacterStringValueObject(instance, name, initial)` | CharacterString Value | Present_Value (CharacterString), Status_Flags, Event_State, Out_Of_Service |
 | `NewRangeListObject(type, instance, name)` | any (e.g. Trend Log) | Log_Buffer, readable with ReadRange |
+| `NewNetworkPortObject(instance, name, cfg)` | Network Port | Status_Flags, Reliability, Out_Of_Service, Network_Type, Protocol_Level, Changes_Pending, Network_Number, Network_Number_Quality, MAC_Address, APDU_Length, Link_Speed |
 
 Every object has Object_Identifier, Object_Name, Object_Type and Property_List.
 The value objects publish COV for Present_Value and Status_Flags.
@@ -101,10 +102,20 @@ Typed accessors:
 | `IsOutOfService()`, `SetOutOfService(b)` | Analog Input |
 | `SetStatusFlag(flag, set)`, `StatusFlag(flag)` | every object with Status_Flags |
 | `AppendItem(itemBytes)` | RangeList (application-tagged bytes) |
+| `SetIPv4(address, mask, udpPort, mode)` | Network Port: adds BACnet_IP_Mode, IP_Address, IP_Subnet_Mask, BACnet_IP_UDP_Port |
 
 `SetStatusFlag` takes `bacnet.StatusFlagInAlarm`, `StatusFlagFault`,
 `StatusFlagOverridden` or `StatusFlagOutOfService`, and sets or clears that bit.
 `StatusFlag` reports whether it is set.
+
+Network Port properties are read-only: the network configuration cannot be
+changed through BACnet. The `gateway` package creates them for virtual devices
+and for the router device.
+
+Adding an object to a device also marks its type in the device's
+Protocol_Object_Types_Supported, so the types listed always cover the objects
+present. `ObjectDatabase.RemoveObject(type, instance)` removes an object from
+the database and from Object_List; the device object cannot be removed.
 
 Any other property can be added or replaced with `SetProperty`:
 
@@ -314,4 +325,4 @@ and the application can access the same object at the same time.
   list properties cannot be written by clients.
 - Bit string properties other than Status_Flags, and array properties, cannot
   be created outside this module, because their encoding types are internal.
-- Objects cannot be removed from a database.
+- Adding or removing objects does not increase Database_Revision.

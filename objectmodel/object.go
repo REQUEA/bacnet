@@ -157,6 +157,12 @@ func NewUnsignedProperty(readOnly bool, u uint) *UnsignedProperty {
 
 type BitStringProperty = PropertyBase[*encoding.BitString]
 
+type OctetStringProperty = PropertyBase[*encoding.OctetString]
+
+func NewOctetStringProperty(readOnly bool, b []byte) *OctetStringProperty {
+	return &OctetStringProperty{value: encoding.NewOctetString(b), readOnly: readOnly}
+}
+
 type RealProperty = PropertyBase[*encoding.Real]
 
 func NewRealProperty(readOnly bool, v float32) *RealProperty {

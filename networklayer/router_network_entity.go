@@ -342,6 +342,10 @@ func (e *RouterNetworkEntity) NUnitDataIndication(sport *Port, dadr bacnet.MAC, 
 	logger.Trace("Handle(", sport.ID, ", ", npdu, ")")
 	npdu.arrivalPort = sport
 	npdu.arrivalMAC = sadr
+	if isLocalOnly(npdu) && (npdu.IsDestPresent() || npdu.IsSourcePresent()) {
+		logger.Trace("dropping routed ", npdu.NetworkMessageType)
+		return nil
+	}
 	if npdu.IsNetworkMessage() {
 		if !npdu.IsDestPresent() {
 			logger.Trace("Network message for local network entity")
@@ -461,9 +465,17 @@ func (e *RouterNetworkEntity) handleNetworkLayerMessage(source *Port, sadr bacne
 	case SetMasterKey:
 		logger.Trace(npdu.NetworkMessageType, " is not supported")
 	case WhatIsNetworkNumber:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
+		// Router ports always have a configured network number.
+		return source.Broadcast(NewNetworkNumberIsNPDU(source.Dnet, true))
 	case NetworkNumberIs:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
+		n, _, err := parseNetworkNumberIs(npdu)
+		if err != nil {
+			return err
+		}
+		if n != source.Dnet {
+			logger.Error("Network-Number-Is ", n, " from ", sadr, " on port ", source.ID,
+				", whose network number is configured as ", source.Dnet)
+		}
 	default:
 		logger.Trace(npdu.NetworkMessageType, " is not supported")
 	}

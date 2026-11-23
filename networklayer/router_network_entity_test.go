@@ -701,6 +701,38 @@ func TestRouterBusyRelayed(t *testing.T) {
 	})
 }
 
+func TestRouterWhatIsNetworkNumber(t *testing.T) {
+	a, b := newTestNet(t, 1, 10), newTestNet(t, 2, 20)
+	startedRouter(t, a, b)
+	whatIs := func() *NPDU { return NewNPDU().SetNetworkMessageType(WhatIsNetworkNumber) }
+
+	t.Run("answered on the port it came from", func(t *testing.T) {
+		a.send(t, whatIs())
+		is := expectNetMsg(t, a.rx, NetworkNumberIs)
+		if !bytes.Equal(is.data, []byte{0x00, 0x0a, 0x01}) {
+			t.Errorf("Network-Number-Is % x, want 00 0a 01 (10, configured)", is.data)
+		}
+		if is.IsDestPresent() || is.IsSourcePresent() {
+			t.Errorf("Network-Number-Is with DNET %v / SNET %v", is.Destination, is.Source)
+		}
+		expectNoNetMsg(t, b.rx, NetworkNumberIs)
+	})
+	t.Run("ignored with SNET", func(t *testing.T) {
+		a.send(t, whatIs().SetSource(addr(5, 0x09)))
+		expectNoNetMsg(t, a.rx, NetworkNumberIs)
+	})
+	t.Run("global broadcast neither answered nor forwarded", func(t *testing.T) {
+		a.send(t, whatIs().SetDest(&bacnet.BACnetAddress{Network: bacnet.BroadcastDNET}))
+		expectNoNetMsg(t, a.rx, NetworkNumberIs)
+		expectNoNetMsg(t, b.rx, WhatIsNetworkNumber)
+	})
+	t.Run("Network-Number-Is is not forwarded", func(t *testing.T) {
+		a.send(t, NewNetworkNumberIsNPDU(99, true)) // conflicts with 10: logged
+		a.send(t, NewNetworkNumberIsNPDU(10, true).SetDest(&bacnet.BACnetAddress{Network: bacnet.BroadcastDNET}))
+		expectNoNetMsg(t, b.rx, NetworkNumberIs)
+	})
+}
+
 func TestNPDUProprietaryMessageType(t *testing.T) {
 	n := NewNPDU().SetNetworkMessageType(0x80)
 	n.VendorID = 999
