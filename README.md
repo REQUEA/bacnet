@@ -98,6 +98,51 @@ vd.Services().CheckAndNotifyCOV(ai, bacnet.PresentValue)
   devices. A local broadcast Who-Is on the BACnet/IP network is, correctly,
   not forwarded by the router to the virtual network.
 
+## Live values and custom object types
+
+A property can be backed by functions instead of a stored value, so reads and
+writes from BACnet clients go straight to the field device:
+
+```go
+sp := objectmodel.NewAnalogValueObject(1, "Setpoint", bacnet.DegreesCelsius)
+err := sp.SetProperty(bacnet.PresentValue, objectmodel.NewRealFuncProperty(
+    func() (float32, error) { return field.ReadSetpoint() },
+    func(v float32) error  { return field.WriteSetpoint(v) }, // nil for read-only
+))
+```
+
+- Constructors exist for REAL, BOOLEAN, Unsigned, ENUMERATED, INTEGER and
+  CharacterString values.
+- Getters and setters run on the service handler goroutines, possibly
+  concurrently, and must return within the client's APDU timeout. For a slow
+  field network, return a cached value refreshed elsewhere.
+- An error from a getter or setter is reported to the client as
+  `device/operational-problem`. Return an `*objectmodel.AccessError` to choose
+  the error class and code, e.g.
+  `objectmodel.NewAccessError(bacnet.PropertyError, bacnet.ValueOutOfRange, err)`.
+- A value of the wrong data type is rejected with `property/invalid-data-type`
+  before the setter is called.
+
+To define an object type of your own, embed `*objectmodel.ObjectBase`:
+
+```go
+type Meter struct{ *objectmodel.ObjectBase }
+
+func NewMeter(instance uint32, name string, read func() (uint64, error)) *Meter {
+    m := &Meter{objectmodel.NewObjectBase(bacnet.Accumulator, instance, name)}
+    _ = m.SetProperty(bacnet.PresentValue, objectmodel.NewUnsignedFuncProperty(read, nil))
+    _ = m.SetProperty(bacnet.Units, objectmodel.NewEnumeratedProperty(true, uint32(bacnet.KilowattHours)))
+    m.SetCOVProperties(bacnet.PresentValue)
+    return m
+}
+```
+
+`ObjectBase` provides Object_Identifier, Object_Name and Object_Type, computes
+Property_List from the properties present, and is safe for concurrent use.
+
+See [docs/object-model.md](docs/object-model.md) for the complete object model
+documentation.
+
 # Building
 
 ```sh

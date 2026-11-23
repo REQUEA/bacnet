@@ -52,7 +52,8 @@ func (s *WritePropertyService) HandleConfServIndication(indication *applicationl
 		return
 	}
 	if err := prop.UnmarshalValue(req.propertyValue.Value()); err != nil {
-		sendErr(bacnet.PropertyError, bacnet.InvalidDataType)
+		logger.Error("could not write property value: ", err)
+		sendErr(objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.InvalidDataType))
 		return
 	}
 	// Trigger COV notifications if applicable.

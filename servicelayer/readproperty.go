@@ -95,11 +95,12 @@ func (s *ReadPropertyService) HandleConfServIndication(indication *applicationla
 		var err error
 		valBytes, err = prop.MarshalValue()
 		if err != nil {
-			logger.Error("could not marshal property value: ", err)
+			logger.Error("could not read property value: ", err)
+			class, code := objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.DatatypeNotSupported)
 			if sendErr := s.serviceHandler.applicationEntity.SendErrorResponse(
 				indication.InvokeID, indication.Source,
 				bacnet.ConfirmedServiceChoiceReadProperty,
-				bacnet.PropertyError, bacnet.DatatypeNotSupported,
+				class, code,
 			); sendErr != nil {
 				logger.Error("could not send error response: ", sendErr)
 			}

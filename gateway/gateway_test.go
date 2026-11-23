@@ -11,6 +11,7 @@ import (
 
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/applicationlayer"
+	"github.com/REQUEA/bacnet/internal/encoding"
 	"github.com/REQUEA/bacnet/linklayer"
 	"github.com/REQUEA/bacnet/networklayer"
 	"github.com/REQUEA/bacnet/objectmodel"
@@ -350,5 +351,75 @@ func TestMACFromInstance(t *testing.T) {
 	}
 	if _, err := macFromInstance(256, 1); !errors.Is(err, ErrMACTooShort) {
 		t.Errorf("256 on 1 octet: got %v", err)
+	}
+}
+
+// A client on the BACnet/IP side reads and writes a virtual device's
+// setpoint; the values come from and go to the field through
+// function-backed properties.
+func TestGatewayFieldReadWrite(t *testing.T) {
+	f := newFixture(t)
+	vn, _ := f.gw.AddVirtualNetwork(VirtualNetworkConfig{PortID: 2, Network: virtNet})
+	vd, err := vn.AddDevice(VirtualDeviceConfig{Device: newDevice(9, "Thermostat")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	setpoint := float32(21)
+	sp := objectmodel.NewAnalogValueObject(1, "Setpoint", bacnet.DegreesCelsius)
+	_ = sp.SetProperty(bacnet.PresentValue, objectmodel.NewRealFuncProperty(
+		func() (float32, error) { mu.Lock(); defer mu.Unlock(); return setpoint, nil },
+		func(v float32) error {
+			if v < 5 || v > 30 {
+				return objectmodel.NewAccessError(bacnet.PropertyError, bacnet.ValueOutOfRange, nil)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			setpoint = v
+			return nil
+		},
+	))
+	if err := vd.AddObject(sp); err != nil {
+		t.Fatal(err)
+	}
+	f.gw.Start()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	read := func() any {
+		v, err := f.client.ReadProperty(ctx, vd.Address(), uint16(bacnet.AnalogValue), 1, bacnet.PresentValue, nil)
+		if err != nil {
+			t.Fatalf("ReadProperty: %v", err)
+		}
+		return v
+	}
+	write := func(v float32) error {
+		r := &encoding.Real{}
+		r.SetValue(v)
+		b, _ := r.MarshalPrimitive()
+		return f.client.WriteProperty(ctx, vd.Address(), uint16(bacnet.AnalogValue), 1, bacnet.PresentValue, nil, b, nil)
+	}
+
+	if v := read(); v != float32(21) {
+		t.Errorf("initial setpoint = %v", v)
+	}
+	if err := write(23.5); err != nil {
+		t.Fatalf("WriteProperty: %v", err)
+	}
+	mu.Lock()
+	got := setpoint
+	mu.Unlock()
+	if got != 23.5 {
+		t.Errorf("field setpoint = %v after write, want 23.5", got)
+	}
+	if v := read(); v != float32(23.5) {
+		t.Errorf("setpoint read back = %v", v)
+	}
+	if err := write(80); err == nil {
+		t.Error("out-of-range write accepted")
+	}
+	if v := read(); v != float32(23.5) {
+		t.Errorf("setpoint = %v after rejected write", v)
 	}
 }

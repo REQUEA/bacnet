@@ -228,7 +228,8 @@ func (s *WritePropertyMultipleService) HandleConfServIndication(indication *appl
 	// Apply all writes.
 	for _, w := range writes {
 		if err := w.prop.UnmarshalValue(w.data); err != nil {
-			sendErr(bacnet.PropertyError, bacnet.InvalidDataType)
+			logger.Error("could not write property value: ", err)
+			sendErr(objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.InvalidDataType))
 			return
 		}
 		if covSrc, ok := w.src.(covCapable); ok {
