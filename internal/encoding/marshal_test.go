@@ -35,12 +35,52 @@ func TestMarshalReal(t *testing.T) {
 	}
 }
 
-func TestMarshalDoubleKeepsExistingBytes(t *testing.T) {
-	// Pins the current output so the lint rewrite is shown not to change it.
-	// The header itself is wrong (should be 0x55 0x08); see Double.
+func TestDouble(t *testing.T) {
 	d := &Double{}
 	d.SetValue(1)
-	checkMarshal(t, "primitive", d.MarshalPrimitive, []byte{0x58, 0x3F, 0xF0, 0, 0, 0, 0, 0, 0})
+	value := []byte{0x3F, 0xF0, 0, 0, 0, 0, 0, 0}
+	primitive := append([]byte{0x55, 0x08}, value...)
+	checkMarshal(t, "primitive", d.MarshalPrimitive, primitive)
+	checkMarshal(t, "context 2", func() ([]byte, error) { return d.MarshalTagged(2) }, append([]byte{0x2D, 0x08}, value...))
+	checkMarshal(t, "context 20", func() ([]byte, error) { return d.MarshalTagged(20) }, append([]byte{0xFD, 0x14, 0x08}, value...))
+	if _, err := d.MarshalTagged(255); err == nil {
+		t.Error("tag 255 accepted")
+	}
+
+	for _, tc := range []struct {
+		name string
+		buf  []byte
+	}{
+		{"application", primitive},
+		{"context 2", append([]byte{0x2D, 0x08}, value...)},
+		{"context 20", append([]byte{0xFD, 0x14, 0x08}, value...)},
+	} {
+		var back Double
+		rest, err := back.Unmarshal(append(tc.buf, 0xAA))
+		if err != nil || back.Value() != 1 || !bytes.Equal(rest, []byte{0xAA}) {
+			t.Errorf("%s: value %v, rest % x, err %v", tc.name, back.Value(), rest, err)
+		}
+	}
+
+	v, err := DecodeApplicationValue(primitive)
+	if err != nil || v != float64(1) {
+		t.Errorf("DecodeApplicationValue = %v, %v", v, err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		buf  []byte
+	}{
+		{"wrong application tag", append([]byte{0x45, 0x08}, value...)},
+		{"length 4", []byte{0x55, 0x04, 0, 0, 0, 0}},
+		{"truncated", []byte{0x55, 0x08, 0x3F, 0xF0}},
+		{"empty", nil},
+	} {
+		var back Double
+		if _, err := back.Unmarshal(tc.buf); err == nil {
+			t.Errorf("%s: accepted", tc.name)
+		}
+	}
 }
 
 func TestMarshalDate(t *testing.T) {
@@ -73,6 +113,22 @@ func TestMarshalSignedIntegers(t *testing.T) {
 	i := &Integer{}
 	i.SetValue(-2)
 	checkMarshal(t, "Integer", i.MarshalPrimitive, []byte{0x31, 0xFE})
+}
+
+func TestUnsigned32(t *testing.T) {
+	u := &Unsigned32{}
+	u.SetValue(0x12345678)
+	if u.Value() != 0x12345678 {
+		t.Fatalf("Value() = %#x: Unsigned32 cannot hold 32 bits", u.Value())
+	}
+	b, err := u.MarshalPrimitive()
+	if err != nil || !bytes.Equal(b, []byte{0x24, 0x12, 0x34, 0x56, 0x78}) {
+		t.Fatalf("MarshalPrimitive = % x, %v", b, err)
+	}
+	var back Unsigned32
+	if _, err := back.Unmarshal(b); err != nil || back.Value() != 0x12345678 {
+		t.Errorf("round trip: %#x, %v", back.Value(), err)
+	}
 }
 
 func TestMarshalUnsigned(t *testing.T) {
