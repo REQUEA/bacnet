@@ -1,0 +1,166 @@
+// Command virtual_gateway runs a BACnet/IP router with a virtual network
+// behind it (ASHRAE 135 Annex H). The virtual network holds simulated
+// devices, each with an Analog Input whose value changes over time and is
+// published with COV notifications.
+//
+// On the BACnet/IP side the devices appear as ordinary BACnet devices on
+// network -vnet, reached through this router.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"math"
+	"net"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/REQUEA/bacnet"
+	"github.com/REQUEA/bacnet/gateway"
+	"github.com/REQUEA/bacnet/linklayer"
+	"github.com/REQUEA/bacnet/logger"
+	"github.com/REQUEA/bacnet/networklayer"
+	"github.com/REQUEA/bacnet/objectmodel"
+	"github.com/sirupsen/logrus"
+)
+
+type logAdapter struct{ l *logrus.Logger }
+
+func (a *logAdapter) Info(args ...any)                  { a.l.Info(args...) }
+func (a *logAdapter) Error(args ...any)                 { a.l.Error(args...) }
+func (a *logAdapter) Trace(args ...any)                 { a.l.Trace(args...) }
+func (a *logAdapter) Infof(format string, args ...any)  { a.l.Infof(format, args...) }
+func (a *logAdapter) Errorf(format string, args ...any) { a.l.Errorf(format, args...) }
+func (a *logAdapter) Tracef(format string, args ...any) { a.l.Tracef(format, args...) }
+
+// simulatedDevice pairs a virtual device with the object it updates.
+type simulatedDevice struct {
+	vd    *gateway.VirtualDevice
+	temp  *objectmodel.AnalogInputObject
+	phase float64
+}
+
+func newDevice(instance uint32, name string) *objectmodel.Device {
+	id := bacnet.BACnetObjectIdentifier(uint32(bacnet.BacnetDevice)<<22 | instance)
+	return objectmodel.NewDevice(objectmodel.NewDeviceObject(
+		id, name, bacnet.DeviceStatusOperational,
+		"REQUEA", 0, "Virtual sensor", "1.0", "1.0",
+		[]bacnet.BACnetServicesSupported{
+			bacnet.ServicesSupportedReadProperty,
+			bacnet.ServicesSupportedWriteProperty,
+			bacnet.ServicesSupportedReadPropertyMultiple,
+			bacnet.ServicesSupportedSubscribeCov,
+			bacnet.ServicesSupportedConfirmedCovNotification,
+			bacnet.ServicesSupportedUnconfirmedCovNotification,
+		},
+		[]bacnet.BACnetObjectTypesSupported{
+			bacnet.ObjectTypesSupportedDevice,
+			bacnet.ObjectTypesSupportedAnalogInput,
+		},
+		1476, bacnet.SegmentationSupportBoth,
+		3000, 3, 0, 16,
+	))
+}
+
+func main() {
+	ipStr := flag.String("ip", "127.0.0.1", "local IP address for BACnet/IP")
+	port := flag.Int("port", 47808, "UDP port")
+	prefix := flag.Int("prefix", 24, "subnet prefix length (e.g. 24 for /24)")
+	ipNet := flag.Int("net", 10, "network number of the BACnet/IP network")
+	vNet := flag.Int("vnet", 1001, "network number of the virtual network")
+	count := flag.Int("devices", 3, "number of virtual devices")
+	first := flag.Uint("first-instance", 2001, "device instance of the first virtual device")
+	flag.Parse()
+
+	log := logrus.New()
+	log.SetLevel(logrus.InfoLevel)
+	logger.SetLogger(&logAdapter{log})
+
+	// --- BACnet/IP side ---
+	localIP := net.ParseIP(*ipStr).To4()
+	if localIP == nil {
+		log.Fatalf("invalid IP address: %s", *ipStr)
+	}
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: *port})
+	if err != nil {
+		log.Fatalf("listen UDP :%d: %v", *port, err)
+	}
+	datalink := &linklayer.BACnetIPDatalink{Conn: conn}
+	ipPort := linklayer.NewBACnetIPPort(localIP, *prefix, *port)
+	ipPort.SetDatalink(datalink)
+	datalink.AddPort(ipPort)
+
+	// --- Router, with the BACnet/IP network on port 1 ---
+	router := networklayer.NewRouterNetworkEntity()
+	nlPort := networklayer.NewPort(1, *ipNet, ipPort)
+	ipPort.SetNPDUHandler(nlPort)
+	nlPort.SetNetworkEntity(router)
+	if err := router.AddPort(nlPort); err != nil {
+		log.Fatalf("add BACnet/IP port: %v", err)
+	}
+	// The router has no device object of its own here, so no application
+	// entity is attached to it: it only routes.
+
+	// --- Virtual network on port 2, and its devices ---
+	gw := gateway.New(router)
+	vnet, err := gw.AddVirtualNetwork(gateway.VirtualNetworkConfig{
+		PortID:  2,
+		Network: bacnet.NetworkNumber(*vNet), //nolint:gosec
+	})
+	if err != nil {
+		log.Fatalf("add virtual network: %v", err)
+	}
+
+	devices := make([]*simulatedDevice, 0, *count)
+	for i := range *count {
+		instance := uint32(*first) + uint32(i) //nolint:gosec
+		name := fmt.Sprintf("Virtual Sensor %d", instance)
+		vd, err := vnet.AddDevice(gateway.VirtualDeviceConfig{
+			Device:    newDevice(instance, name),
+			EnableCOV: true,
+		})
+		if err != nil {
+			log.Fatalf("add virtual device %d: %v", instance, err)
+		}
+		temp := objectmodel.NewAnalogInputObject(1, "Temperature", bacnet.DegreesCelsius)
+		temp.SetPresentValue(20)
+		if err := vd.AddObject(temp); err != nil {
+			log.Fatalf("add object to device %d: %v", instance, err)
+		}
+		devices = append(devices, &simulatedDevice{vd: vd, temp: temp, phase: float64(i)})
+		log.Infof("virtual device %d (%s) at %d/%s", instance, name, *vNet, vd.Address().Mac)
+	}
+
+	// --- Start: datalink first so the I-Am messages sent by Start can be answered ---
+	if err := datalink.Start(); err != nil {
+		log.Fatalf("start datalink: %v", err)
+	}
+	gw.Start()
+	log.Infof("gateway started: BACnet/IP network %d on %s:%d, virtual network %d with %d devices",
+		*ipNet, localIP, *port, *vNet, len(devices))
+
+	// Simulate the field values: a slow sine wave per device, published with COV.
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		start := time.Now()
+		for range ticker.C {
+			t := time.Since(start).Minutes()
+			for _, d := range devices {
+				v := 20 + 2*math.Sin(t+d.phase)
+				d.temp.SetPresentValue(float32(math.Round(v*10) / 10))
+				d.vd.Services().CheckAndNotifyCOV(d.temp, bacnet.PresentValue)
+			}
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+	log.Info("shutting down")
+	if err := conn.Close(); err != nil {
+		log.Error("close connection: ", err)
+	}
+}
