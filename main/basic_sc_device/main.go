@@ -28,19 +28,19 @@ import (
 
 type logAdapter struct{ l *logrus.Logger }
 
-func (a *logAdapter) Info(args ...any)  { a.l.Info(args...) }
-func (a *logAdapter) Error(args ...any) { a.l.Error(args...) }
-func (a *logAdapter) Trace(args ...any)                     { a.l.Trace(args...) }
+func (a *logAdapter) Info(args ...any)                  { a.l.Info(args...) }
+func (a *logAdapter) Error(args ...any)                 { a.l.Error(args...) }
+func (a *logAdapter) Trace(args ...any)                 { a.l.Trace(args...) }
 func (a *logAdapter) Infof(format string, args ...any)  { a.l.Infof(format, args...) }
 func (a *logAdapter) Errorf(format string, args ...any) { a.l.Errorf(format, args...) }
 func (a *logAdapter) Tracef(format string, args ...any) { a.l.Tracef(format, args...) }
 
 func main() {
-	hubURL  := flag.String("hub", "", "BACnet/SC hub WebSocket URL (wss://host:port/path)")
+	hubURL := flag.String("hub", "", "BACnet/SC hub WebSocket URL (wss://host:port/path)")
 	failHub := flag.String("failover-hub", "", "Failover hub URL (optional)")
-	listen  := flag.String("listen", "", "Local address for direct connections, e.g. :9999 (optional)")
+	listen := flag.String("listen", "", "Local address for direct connections, e.g. :9999 (optional)")
 	instance := flag.Uint("instance", 2001, "Device instance number")
-	name     := flag.String("name", "BasicSCDevice", "Device object name")
+	name := flag.String("name", "BasicSCDevice", "Device object name")
 	insecure := flag.Bool("insecure", false, "Skip TLS certificate verification (dev mode)")
 	flag.Parse()
 
