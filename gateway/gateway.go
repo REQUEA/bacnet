@@ -1,0 +1,465 @@
+// Package gateway implements BACnet virtual networks (ASHRAE 135 Annex H):
+// devices that exist only inside this process, presented to the rest of the
+// internetwork as ordinary BACnet devices on a network behind the router.
+//
+// Each virtual network is an in-memory datalink attached to the router as one
+// more port. Each virtual device is a complete, independent stack on that
+// datalink (network entity, application entity, object database, service
+// handler), so devices can share object identifiers and keep their own
+// transactions, exactly like separate physical devices.
+//
+// The router's other ports can use any datalink (BACnet/IP, BACnet/SC, ...).
+//
+// Typical use:
+//
+//	router := networklayer.NewRouterNetworkEntity()
+//	_ = router.AddPort(ipPort)                  // physical network(s)
+//	gw := gateway.New(router)
+//	vnet, _ := gw.AddVirtualNetwork(gateway.VirtualNetworkConfig{PortID: 2, Network: 1001})
+//	vd, _ := vnet.AddDevice(gateway.VirtualDeviceConfig{Device: dev})
+//	_ = vd.AddObject(ai)
+//	gw.Start()                                  // instead of router.Start()
+//
+// Virtual networks and devices can be added and removed before or after Start.
+package gateway
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+
+	"github.com/REQUEA/bacnet"
+	"github.com/REQUEA/bacnet/applicationlayer"
+	"github.com/REQUEA/bacnet/internal/encoding"
+	"github.com/REQUEA/bacnet/linklayer"
+	"github.com/REQUEA/bacnet/logger"
+	"github.com/REQUEA/bacnet/networklayer"
+	"github.com/REQUEA/bacnet/objectmodel"
+	"github.com/REQUEA/bacnet/servicelayer"
+)
+
+var (
+	ErrDuplicateNetwork  = errors.New("virtual network already exists")
+	ErrUnknownNetwork    = errors.New("no such virtual network")
+	ErrDuplicateInstance = errors.New("device instance already in use in this gateway")
+	ErrUnknownDevice     = errors.New("no such virtual device")
+	ErrNetworkRemoved    = errors.New("virtual network has been removed")
+	ErrMACTooShort       = errors.New("device instance does not fit in the virtual MAC")
+)
+
+// Gateway manages the virtual networks behind a router.
+type Gateway struct {
+	router      *networklayer.RouterNetworkEntity
+	remoteCache *objectmodel.RemoteDeviceCache
+
+	mu        sync.Mutex
+	networks  map[bacnet.NetworkNumber]*VirtualNetwork
+	instances map[uint32]struct{}
+	started   bool
+}
+
+// New creates a gateway around router. Physical ports are added to the
+// router by the caller; virtual ones through AddVirtualNetwork.
+func New(router *networklayer.RouterNetworkEntity) *Gateway {
+	return &Gateway{
+		router:      router,
+		remoteCache: &objectmodel.RemoteDeviceCache{},
+		networks:    make(map[bacnet.NetworkNumber]*VirtualNetwork),
+		instances:   make(map[uint32]struct{}),
+	}
+}
+
+// Router returns the router the gateway was created with.
+func (g *Gateway) Router() *networklayer.RouterNetworkEntity { return g.router }
+
+// RemoteDeviceCache returns the cache of remote devices shared by all the
+// virtual devices of this gateway.
+func (g *Gateway) RemoteDeviceCache() *objectmodel.RemoteDeviceCache { return g.remoteCache }
+
+// Start starts the router and makes every virtual device announce itself with
+// I-Am. Devices added later announce themselves when added. Calling Start
+// more than once has no effect.
+func (g *Gateway) Start() {
+	g.mu.Lock()
+	if g.started {
+		g.mu.Unlock()
+		return
+	}
+	g.started = true
+	networks := g.networkList()
+	g.mu.Unlock()
+
+	g.router.Start()
+	for _, vn := range networks {
+		for _, d := range vn.Devices() {
+			d.announce()
+		}
+	}
+}
+
+func (g *Gateway) isStarted() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.started
+}
+
+// VirtualNetworkConfig configures a virtual network. Zero values select defaults.
+type VirtualNetworkConfig struct {
+	// PortID is the router port ID for this network. Required, unique, != 0.
+	PortID int
+	// Network is the network number. Required; must be unique on the internetwork.
+	Network bacnet.NetworkNumber
+	// MACLength is the length of virtual MAC addresses, 1..6. Default 3,
+	// which holds any device instance.
+	MACLength int
+	// MaxPDULength is the maximum NPDU length on this network. Default 1476.
+	MaxPDULength uint
+	// QueueLength is the receive queue capacity of each station. Default 64.
+	QueueLength int
+	// RouterMAC is the router's address on this network. Default: all 0xFF,
+	// which no instance-derived MAC can take with the default MAC length.
+	RouterMAC []byte
+}
+
+// AddVirtualNetwork creates a virtual network and connects the router to it.
+func (g *Gateway) AddVirtualNetwork(cfg VirtualNetworkConfig) (*VirtualNetwork, error) {
+	if cfg.Network == bacnet.LocalDNET || cfg.Network == bacnet.BroadcastDNET {
+		return nil, fmt.Errorf("invalid network number %d", cfg.Network)
+	}
+	vnet, err := linklayer.NewVirtualNetwork(linklayer.VirtualNetworkConfig{
+		MACLength:    cfg.MACLength,
+		MaxPDULength: cfg.MaxPDULength,
+		QueueLength:  cfg.QueueLength,
+	})
+	if err != nil {
+		return nil, err
+	}
+	routerMAC := cfg.RouterMAC
+	if routerMAC == nil {
+		routerMAC = bytes.Repeat([]byte{0xFF}, vnet.MACLength())
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, exists := g.networks[cfg.Network]; exists {
+		return nil, fmt.Errorf("%w: %d", ErrDuplicateNetwork, cfg.Network)
+	}
+	vp, err := vnet.AddPort(routerMAC)
+	if err != nil {
+		return nil, fmt.Errorf("router MAC: %w", err)
+	}
+	port := networklayer.NewPort(cfg.PortID, int(cfg.Network), vp)
+	port.SetNetworkEntity(g.router)
+	vp.SetNPDUHandler(port)
+	vp.Start()
+	if err := g.router.AddPort(port); err != nil {
+		vnet.Close()
+		return nil, err
+	}
+	vn := &VirtualNetwork{
+		gateway:   g,
+		number:    cfg.Network,
+		vnet:      vnet,
+		portID:    cfg.PortID,
+		routerMAC: linklayer.VirtualMAC(bytes.Clone(routerMAC)),
+		devices:   make(map[uint32]*VirtualDevice),
+	}
+	g.networks[cfg.Network] = vn
+	return vn, nil
+}
+
+// RemoveVirtualNetwork disconnects the router from a virtual network and
+// removes all its devices.
+func (g *Gateway) RemoveVirtualNetwork(n bacnet.NetworkNumber) error {
+	g.mu.Lock()
+	vn, ok := g.networks[n]
+	if ok {
+		delete(g.networks, n)
+	}
+	g.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("%w: %d", ErrUnknownNetwork, n)
+	}
+
+	vn.mu.Lock()
+	vn.removed = true
+	devices := vn.devices
+	vn.devices = make(map[uint32]*VirtualDevice)
+	vn.mu.Unlock()
+	for instance := range devices {
+		g.releaseInstance(instance)
+	}
+	if err := g.router.RemovePort(vn.portID); err != nil {
+		logger.Error("gateway: removing router port ", vn.portID, ": ", err)
+	}
+	vn.vnet.Close()
+	return nil
+}
+
+// VirtualNetwork returns the virtual network with the given number, or nil.
+func (g *Gateway) VirtualNetwork(n bacnet.NetworkNumber) *VirtualNetwork {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.networks[n]
+}
+
+// VirtualNetworks returns the virtual networks, ordered by network number.
+func (g *Gateway) VirtualNetworks() []*VirtualNetwork {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.networkList()
+}
+
+// networkList must be called with g.mu held.
+func (g *Gateway) networkList() []*VirtualNetwork {
+	result := make([]*VirtualNetwork, 0, len(g.networks))
+	for _, vn := range g.networks {
+		result = append(result, vn)
+	}
+	slices.SortFunc(result, func(a, b *VirtualNetwork) int { return int(a.number) - int(b.number) })
+	return result
+}
+
+// Device instances must be unique on the internetwork; the gateway enforces
+// it across all its virtual networks.
+func (g *Gateway) reserveInstance(instance uint32) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, exists := g.instances[instance]; exists {
+		return fmt.Errorf("%w: %d", ErrDuplicateInstance, instance)
+	}
+	g.instances[instance] = struct{}{}
+	return nil
+}
+
+func (g *Gateway) releaseInstance(instance uint32) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.instances, instance)
+}
+
+// VirtualNetwork is a network of virtual devices behind the gateway's router.
+type VirtualNetwork struct {
+	gateway   *Gateway
+	number    bacnet.NetworkNumber
+	vnet      *linklayer.VirtualNetwork
+	portID    int
+	routerMAC linklayer.VirtualMAC
+
+	mu      sync.Mutex
+	devices map[uint32]*VirtualDevice
+	removed bool
+}
+
+// Network returns the network number.
+func (vn *VirtualNetwork) Network() bacnet.NetworkNumber { return vn.number }
+
+// RouterMAC returns the router's address on this network.
+func (vn *VirtualNetwork) RouterMAC() bacnet.MAC {
+	m := linklayer.VirtualMAC(bytes.Clone(vn.routerMAC))
+	return &m
+}
+
+// VirtualDeviceConfig configures a virtual device.
+type VirtualDeviceConfig struct {
+	// Device is the device, with its device object. Required. Objects can be
+	// added here beforehand or later with VirtualDevice.AddObject.
+	Device *objectmodel.Device
+	// MAC is the device's address on the virtual network. Default: the device
+	// instance, big-endian, on the network's MAC length.
+	MAC []byte
+	// EnableCOV registers the COV services (SubscribeCOV, notifications).
+	EnableCOV bool
+}
+
+// AddDevice creates a virtual device on this network. If the gateway is
+// started, the device announces itself with I-Am right away.
+func (vn *VirtualNetwork) AddDevice(cfg VirtualDeviceConfig) (*VirtualDevice, error) {
+	if cfg.Device == nil {
+		return nil, errors.New("VirtualDeviceConfig.Device is required")
+	}
+	instance, err := deviceInstance(cfg.Device)
+	if err != nil {
+		return nil, err
+	}
+	mac := cfg.MAC
+	if mac == nil {
+		if mac, err = macFromInstance(instance, vn.vnet.MACLength()); err != nil {
+			return nil, err
+		}
+	}
+	if err := vn.gateway.reserveInstance(instance); err != nil {
+		return nil, err
+	}
+	d, err := vn.addDevice(cfg, instance, mac)
+	if err != nil {
+		vn.gateway.releaseInstance(instance)
+		return nil, err
+	}
+	if vn.gateway.isStarted() {
+		d.announce()
+	}
+	return d, nil
+}
+
+func (vn *VirtualNetwork) addDevice(cfg VirtualDeviceConfig, instance uint32, mac []byte) (*VirtualDevice, error) {
+	vn.mu.Lock()
+	defer vn.mu.Unlock()
+	if vn.removed {
+		return nil, ErrNetworkRemoved
+	}
+	vp, err := vn.vnet.AddPort(mac)
+	if err != nil {
+		return nil, err
+	}
+
+	nlPort := networklayer.NewPort(1, int(vn.number), vp)
+	ne := networklayer.NewNonRouterNetworkEntity(nlPort)
+	ne.SetDefaultRouter(vn.RouterMAC())
+	nlPort.SetNetworkEntity(ne)
+	vp.SetNPDUHandler(nlPort)
+
+	remoteCache := vn.gateway.remoteCache
+	ae := applicationlayer.NewApplicationEntity()
+	ae.SetRemoteDeviceCache(remoteCache)
+	ae.SetNetworkEntity(ne)
+	ne.SetAPDUHandler(ae)
+
+	db := objectmodel.NewObjectDatabase(remoteCache)
+	if err := db.AddDevice(cfg.Device); err != nil {
+		vn.vnet.RemovePort(mac)
+		return nil, err
+	}
+	sh := servicelayer.NewServiceHandler(ae, db)
+	if cfg.EnableCOV {
+		sh.RegisterCOVServices()
+	}
+
+	d := &VirtualDevice{
+		network:  vn,
+		instance: instance,
+		mac:      linklayer.VirtualMAC(bytes.Clone(mac)),
+		device:   cfg.Device,
+		ne:       ne,
+		ae:       ae,
+		db:       db,
+		sh:       sh,
+	}
+	vn.devices[instance] = d
+	vp.Start()
+	return d, nil
+}
+
+// RemoveDevice detaches a virtual device from the network. Transactions it
+// still has in progress fail. The instance and MAC can be reused.
+func (vn *VirtualNetwork) RemoveDevice(instance uint32) error {
+	vn.mu.Lock()
+	d, ok := vn.devices[instance]
+	if ok {
+		delete(vn.devices, instance)
+		vn.vnet.RemovePort(d.mac)
+	}
+	vn.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("%w: %d", ErrUnknownDevice, instance)
+	}
+	vn.gateway.releaseInstance(instance)
+	return nil
+}
+
+// Device returns the virtual device with the given instance, or nil.
+func (vn *VirtualNetwork) Device(instance uint32) *VirtualDevice {
+	vn.mu.Lock()
+	defer vn.mu.Unlock()
+	return vn.devices[instance]
+}
+
+// Devices returns the virtual devices, ordered by instance.
+func (vn *VirtualNetwork) Devices() []*VirtualDevice {
+	vn.mu.Lock()
+	defer vn.mu.Unlock()
+	result := make([]*VirtualDevice, 0, len(vn.devices))
+	for _, d := range vn.devices {
+		result = append(result, d)
+	}
+	slices.SortFunc(result, func(a, b *VirtualDevice) int { return int(a.instance) - int(b.instance) })
+	return result
+}
+
+// VirtualDevice is one device on a virtual network, with its own stack.
+type VirtualDevice struct {
+	network  *VirtualNetwork
+	instance uint32
+	mac      linklayer.VirtualMAC
+	device   *objectmodel.Device
+	ne       *networklayer.NonRouterNetworkEntity
+	ae       *applicationlayer.ApplicationEntity
+	db       *objectmodel.ObjectDatabase
+	sh       *servicelayer.ServiceHandler
+}
+
+// Instance returns the device object instance.
+func (d *VirtualDevice) Instance() uint32 { return d.instance }
+
+// Address returns the device's BACnet address: the virtual network number
+// and the device's virtual MAC.
+func (d *VirtualDevice) Address() *bacnet.BACnetAddress {
+	m := linklayer.VirtualMAC(bytes.Clone(d.mac))
+	return &bacnet.BACnetAddress{Network: d.network.number, Mac: &m}
+}
+
+// Device returns the device.
+func (d *VirtualDevice) Device() *objectmodel.Device { return d.device }
+
+// Objects returns the device's own object database.
+func (d *VirtualDevice) Objects() objectmodel.ObjectModel { return d.db }
+
+// AddObject adds an object to the device.
+func (d *VirtualDevice) AddObject(obj objectmodel.Object) error {
+	return d.db.AddObject(d.device, obj)
+}
+
+// Services returns the device's service handler, for client requests
+// (ReadProperty, WhoIs, ...), COV notifications and callbacks.
+func (d *VirtualDevice) Services() *servicelayer.ServiceHandler { return d.sh }
+
+// ApplicationEntity returns the device's application entity.
+func (d *VirtualDevice) ApplicationEntity() *applicationlayer.ApplicationEntity { return d.ae }
+
+func (d *VirtualDevice) announce() {
+	if err := d.sh.IAmBroadcast(); err != nil {
+		logger.Error("gateway: I-Am for device ", d.instance, " failed: ", err)
+	}
+}
+
+func deviceInstance(dev *objectmodel.Device) (uint32, error) {
+	devObj := dev.DeviceObject()
+	if devObj == nil {
+		return 0, errors.New("device has no device object")
+	}
+	p := devObj.GetProperty(bacnet.ObjectIdentifier)
+	if p == nil {
+		return 0, errors.New("device object has no ObjectIdentifier property")
+	}
+	oid, ok := p.GetValue().(*encoding.BACnetObjectIdentifier)
+	if !ok {
+		return 0, errors.New("ObjectIdentifier property has wrong type")
+	}
+	return oid.Instance(), nil
+}
+
+// macFromInstance encodes instance big-endian on length octets.
+func macFromInstance(instance uint32, length int) ([]byte, error) {
+	if length < 4 && instance >= 1<<(8*length) {
+		return nil, fmt.Errorf("%w: instance %d, MAC length %d; set VirtualDeviceConfig.MAC", ErrMACTooShort, instance, length)
+	}
+	mac := make([]byte, length)
+	v := uint64(instance)
+	for i := length - 1; i >= 0; i-- {
+		mac[i] = byte(v)
+		v >>= 8
+	}
+	return mac, nil
+}
