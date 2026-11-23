@@ -14,6 +14,8 @@ import (
 type NonRouterNetworkEntity struct {
 	CommonNetworkEntity
 	port *Port
+	// defaultRouter is guarded by CommonNetworkEntity.routingMu.
+	defaultRouter bacnet.MAC
 }
 
 func NewNonRouterNetworkEntity(p *Port) *NonRouterNetworkEntity {
@@ -124,7 +126,7 @@ func (ne *NonRouterNetworkEntity) NUnitDataRequest(
 		}
 	default:
 		// transmission to remote network
-		entry, ok := ne.lookupRoute(dadr.Network)
+		nextHop, ok := ne.nextHop(dadr.Network)
 		if !ok {
 			// TODO: drop or queue the message?
 			npdu := NewWhoIsRouterToNetworkNPDU(dadr.Network)
@@ -139,13 +141,47 @@ func (ne *NonRouterNetworkEntity) NUnitDataRequest(
 				SetIsExpectingReply(der).
 				SetPriority(priority)
 			npdu.data = payload
-			err := ne.port.ToDataLink(npdu, entry.NextHop.GetBytes())
+			err := ne.port.ToDataLink(npdu, nextHop.GetBytes())
 			if err != nil {
 				return fmt.Errorf("passing remote unicast NPDU to datalink failed: %w", err)
 			}
 		}
 	}
 	return nil
+}
+
+// SetDefaultRouter sets the router used for remote networks that have no
+// routing table entry, instead of sending Who-Is-Router-To-Network and
+// dropping the message. Routes learned from I-Am-Router-To-Network still take
+// precedence. Pass nil to remove the default router.
+//
+// This is meant for stations whose only way off the local network is a known
+// router, such as virtual devices on an Annex H virtual network.
+func (ne *NonRouterNetworkEntity) SetDefaultRouter(mac bacnet.MAC) {
+	ne.routingMu.Lock()
+	defer ne.routingMu.Unlock()
+	ne.defaultRouter = mac
+}
+
+// DefaultRouter returns the default router MAC, or nil if none is set.
+func (ne *NonRouterNetworkEntity) DefaultRouter() bacnet.MAC {
+	ne.routingMu.RLock()
+	defer ne.routingMu.RUnlock()
+	return ne.defaultRouter
+}
+
+// nextHop returns the MAC to send a message for dnet to: the learned route if
+// there is one, otherwise the default router.
+func (ne *NonRouterNetworkEntity) nextHop(dnet bacnet.NetworkNumber) (bacnet.MAC, bool) {
+	ne.routingMu.RLock()
+	defer ne.routingMu.RUnlock()
+	if entry, ok := ne.routingTable[dnet]; ok && entry.NextHop != nil {
+		return entry.NextHop, true
+	}
+	if ne.defaultRouter != nil {
+		return ne.defaultRouter, true
+	}
+	return nil, false
 }
 
 func (ne *NonRouterNetworkEntity) GetMaxPDULength(_ bacnet.NetworkNumber) uint {

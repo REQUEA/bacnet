@@ -102,32 +102,46 @@ func TestVirtualNetworkBehindRouter(t *testing.T) {
 	}
 	router.SetAPDUHandler(make(apduRecorder, 64))
 
-	client, _ := attachStation(t, phys, []byte{0x01}, physNet)
-	_, recDev := attachStation(t, virt, []byte{0, 0, 7}, virtNet)
+	client, recClient := attachStation(t, phys, []byte{0x01}, physNet)
+	device, recDev := attachStation(t, virt, []byte{0, 0, 7}, virtNet)
 
-	// Start broadcasts I-Am-Router-To-Network, which fills the client's
-	// routing table.
+	// With a default router, neither side depends on the router's
+	// I-Am-Router-To-Network having been received: the very first message
+	// goes through.
+	client.SetDefaultRouter(&linklayer.VirtualMAC{0xFE})
+	device.SetDefaultRouter(&linklayer.VirtualMAC{0, 0, 0})
 	router.Start()
 
-	apdu := []byte{0x10, 0x08}
+	request := []byte{0x10, 0x08}
 	dest := &bacnet.BACnetAddress{Network: virtNet, Mac: &bacnet.AbstractMAC{0, 0, 7}}
-	var ind *networklayer.NPDUIndication
-	deadline := time.Now().Add(2 * time.Second)
-	for ind == nil && time.Now().Before(deadline) {
-		// The first attempts may be turned into Who-Is-Router-To-Network
-		// while the router announcement is still in flight.
-		if err := client.NUnitDataRequest(dest, false, networklayer.NormalPriority, apdu); err != nil {
-			t.Fatal(err)
-		}
-		ind = waitIndication(t, recDev, 100*time.Millisecond)
+	if err := client.NUnitDataRequest(dest, false, networklayer.NormalPriority, request); err != nil {
+		t.Fatal(err)
 	}
+	ind := waitIndication(t, recDev, time.Second)
 	if ind == nil {
 		t.Fatal("virtual device received nothing through the router")
 	}
-	if !bytes.Equal(ind.Apdu, apdu) {
-		t.Errorf("APDU = %x, want %x", ind.Apdu, apdu)
+	if !bytes.Equal(ind.Apdu, request) {
+		t.Errorf("APDU = %x, want %x", ind.Apdu, request)
 	}
 	if ind.Source.Network != physNet || !bytes.Equal(ind.Source.Mac.GetBytes(), []byte{0x01}) {
 		t.Errorf("source = %d/%v, want %d/01", ind.Source.Network, ind.Source.Mac, physNet)
+	}
+
+	// The virtual device replies to the address it saw; the client sees the
+	// reply coming from the virtual network and the device's virtual MAC.
+	reply := []byte{0x10, 0x00}
+	if err := device.NUnitDataRequest(ind.Source, false, networklayer.NormalPriority, reply); err != nil {
+		t.Fatal(err)
+	}
+	ind = waitIndication(t, recClient, time.Second)
+	if ind == nil {
+		t.Fatal("client received no reply through the router")
+	}
+	if !bytes.Equal(ind.Apdu, reply) {
+		t.Errorf("reply APDU = %x, want %x", ind.Apdu, reply)
+	}
+	if ind.Source.Network != virtNet || !bytes.Equal(ind.Source.Mac.GetBytes(), []byte{0, 0, 7}) {
+		t.Errorf("reply source = %d/%v, want %d/000007", ind.Source.Network, ind.Source.Mac, virtNet)
 	}
 }
