@@ -112,3 +112,54 @@ func TestObjectDatabase_AddObject_CrossDeviceConflict(t *testing.T) {
 		t.Error("object should not have been registered on dev2")
 	}
 }
+
+func newTestDeviceWithID(instance uint32) *Device {
+	return NewDevice(NewDeviceObject(
+		bacnet.BACnetObjectIdentifier(uint32(bacnet.BacnetDevice)<<22|instance),
+		"Dev", bacnet.DeviceStatusOperational, "Vendor", 1, "Model", "1.0", "1.0",
+		nil, nil, 1476, bacnet.SegmentationSupportNone, 3000, 3, 0, 1,
+	))
+}
+
+// A device that already holds objects brings them into the database it joins.
+func TestObjectDatabase_AddDevice_WithObjects(t *testing.T) {
+	dev := newTestDeviceWithID(1)
+	first := NewObjectDatabase(&RemoteDeviceCache{})
+	if err := first.AddDevice(dev); err != nil {
+		t.Fatal(err)
+	}
+	ai := NewAnalogInputObject(1, "Temp", bacnet.DegreesCelsius)
+	if err := first.AddObject(dev, ai); err != nil {
+		t.Fatal(err)
+	}
+
+	second := NewObjectDatabase(&RemoteDeviceCache{})
+	if err := second.AddDevice(dev); err != nil {
+		t.Fatal(err)
+	}
+	if second.GetObject(bacnet.AnalogInput, 1) != ai {
+		t.Error("object of the device not found in the database it joined")
+	}
+	if second.FindDeviceByObjectID(bacnet.AnalogInput, 1) != dev {
+		t.Error("owner of the object not found")
+	}
+
+	// A database where AI,1 is already taken rejects the device as a whole.
+	third := NewObjectDatabase(&RemoteDeviceCache{})
+	other := newTestDeviceWithID(2)
+	if err := third.AddDevice(other); err != nil {
+		t.Fatal(err)
+	}
+	if err := third.AddObject(other, NewAnalogInputObject(1, "Other", bacnet.NoUnits)); err != nil {
+		t.Fatal(err)
+	}
+	if err := third.AddDevice(dev); err == nil {
+		t.Fatal("device whose object conflicts was added")
+	}
+	if len(third.GetDevices()) != 1 || third.GetObject(bacnet.BacnetDevice, 1) != nil {
+		t.Error("rejected device partly registered")
+	}
+	if ai.GetOwner() != dev {
+		t.Error("owner of the object changed by a rejected AddDevice")
+	}
+}
