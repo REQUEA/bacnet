@@ -12,6 +12,7 @@ type Device struct {
 	mu           sync.RWMutex
 	deviceObject *DeviceObject
 	objects      []Object
+	revision     revisionState
 }
 
 func NewDevice(deviceObject *DeviceObject) *Device {

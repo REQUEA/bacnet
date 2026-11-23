@@ -106,6 +106,10 @@ vd.Services().CheckAndNotifyCOV(ai, bacnet.PresentValue)
   removing other ports directly on the router, call `rd.UpdateNetworkPorts()`.
 - The router and the virtual devices answer What-Is-Network-Number with
   Network-Number-Is.
+- A device's Database_Revision increases when objects are added or removed,
+  or renamed, once the device is in service. Save it with
+  `Device.SetDatabaseRevisionHandler` (see the
+  [object model documentation](docs/object-model.md#database_revision)).
 - Clients must use a **global** (or directed) Who-Is to discover virtual
   devices. A local broadcast Who-Is on the BACnet/IP network is, correctly,
   not forwarded by the router to the virtual network.

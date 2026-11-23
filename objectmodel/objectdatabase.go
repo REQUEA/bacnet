@@ -60,12 +60,14 @@ func (db *ObjectDatabase) AddObject(device *Device, obj Object) error {
 	}
 	key := uint32(id.ObjType())<<22 | id.Instance()&0x3fffff
 	db.mu.Lock()
-	defer db.mu.Unlock()
 	if _, exists := db.objectsByKey[key]; exists {
+		db.mu.Unlock()
 		return fmt.Errorf("object %d:%d already registered in database", id.ObjType(), id.Instance())
 	}
 	device.addObject(obj)
 	db.objectsByKey[key] = obj
+	db.mu.Unlock()
+	device.databaseChanged()
 	return nil
 }
 
@@ -78,15 +80,18 @@ func (db *ObjectDatabase) RemoveObject(objType bacnet.ObjectType, instance uint3
 	}
 	key := uint32(objType)<<22 | instance&0x3fffff
 	db.mu.Lock()
-	defer db.mu.Unlock()
 	obj, ok := db.objectsByKey[key]
 	if !ok {
+		db.mu.Unlock()
 		return fmt.Errorf("object %d:%d not in database", objType, instance)
 	}
-	if owner := obj.GetOwner(); owner != nil {
+	owner := obj.GetOwner()
+	if owner != nil {
 		owner.removeObject(obj)
 	}
 	delete(db.objectsByKey, key)
+	db.mu.Unlock()
+	owner.databaseChanged()
 	return nil
 }
 
