@@ -235,10 +235,12 @@ func TestIntegrationSegmentedResponse(t *testing.T) {
 	b := NewTestStack(t, bus, 200, "DeviceB", segOpts)
 
 	// Add large Description property to B's device object.
-	b.ServiceHandler().Device().DeviceObject().SetProperty(
+	if err := b.ServiceHandler().Device().DeviceObject().SetProperty(
 		bacnet.Description,
 		objectmodel.NewCharacterStringProperty(false, largeDesc),
-	)
+	); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := reqCtx(t)
 	defer cancel()

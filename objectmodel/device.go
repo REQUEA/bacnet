@@ -59,22 +59,11 @@ func (d *Device) GetObject(objType bacnet.ObjectType, instance uint32) Object {
 	return nil
 }
 
+// DeviceObject is the Device object of a local device. Like any other object
+// it is built on ObjectBase: optional properties can be added with
+// SetProperty, and Property_List follows them.
 type DeviceObject struct {
-	mu         sync.RWMutex
-	owner      *Device
-	properties map[bacnet.PropertyIdentifier]Property
-}
-
-func (o *DeviceObject) GetOwner() *Device {
-	o.mu.RLock()
-	defer o.mu.RUnlock()
-	return o.owner
-}
-
-func (o *DeviceObject) setOwner(d *Device) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.owner = d
+	*ObjectBase
 }
 
 func NewDeviceObject(
@@ -95,13 +84,8 @@ func NewDeviceObject(
 	databaseRevision uint,
 	maxSegmentsAccepted uint,
 ) *DeviceObject {
-	properties := make(map[bacnet.PropertyIdentifier]Property)
-
-	properties[bacnet.ObjectIdentifier] = NewObjectIdentifierProperty(
-		true, uint16(id>>22), uint32(id)&0x3fffff,
-	)
-	properties[bacnet.ObjectName] = NewCharacterStringProperty(false, objectName)
-	properties[bacnet.ObjectTypeProp] = NewEnumeratedProperty(true, uint32(bacnet.BacnetDevice))
+	o := &DeviceObject{ObjectBase: NewObjectBase(bacnet.BacnetDevice, uint32(id)&0x3fffff, objectName)}
+	properties := o.properties
 
 	properties[bacnet.SystemStatus] = NewEnumeratedProperty(false, uint32(deviceStatus))
 	properties[bacnet.VendorName] = NewCharacterStringProperty(false, vendorName)
@@ -132,52 +116,7 @@ func NewDeviceObject(
 	}
 	properties[bacnet.ApduSegmentTimeout] = NewUnsignedProperty(false, 5000)
 
-	propertyList := NewBACnetArrayProperty[*encoding.Enumerated](true)
-	properties[bacnet.PropertyList] = propertyList
-
-	propertyList.value.Set(
-		encoding.NewEnumerated(uint32(bacnet.SystemStatus)),
-		encoding.NewEnumerated(uint32(bacnet.VendorName)),
-		encoding.NewEnumerated(uint32(bacnet.VendorIdentifier)),
-		encoding.NewEnumerated(uint32(bacnet.ModelName)),
-		encoding.NewEnumerated(uint32(bacnet.FirmwareRevision)),
-		encoding.NewEnumerated(uint32(bacnet.ApplicationSoftwareVersion)),
-		encoding.NewEnumerated(uint32(bacnet.ProtocolVersion)),
-		encoding.NewEnumerated(uint32(bacnet.ProtocolRevision)),
-		encoding.NewEnumerated(uint32(bacnet.ProtocolServicesSupported)),
-		encoding.NewEnumerated(uint32(bacnet.ProtocolObjectTypesSupported)),
-		encoding.NewEnumerated(uint32(bacnet.ObjectList)),
-		encoding.NewEnumerated(uint32(bacnet.MaxApduLengthAccepted)),
-		encoding.NewEnumerated(uint32(bacnet.SegmentationSupported)),
-		encoding.NewEnumerated(uint32(bacnet.ApduTimeout)),
-		encoding.NewEnumerated(uint32(bacnet.NumberOfApduRetries)),
-		encoding.NewEnumerated(uint32(bacnet.DeviceAddressBinding)),
-		encoding.NewEnumerated(uint32(bacnet.DatabaseRevision)),
-		encoding.NewEnumerated(uint32(bacnet.MaxSegmentsAccepted)),
-		encoding.NewEnumerated(uint32(bacnet.ApduSegmentTimeout)),
-	)
-
-	return &DeviceObject{
-		properties: properties,
-	}
-}
-
-// SetProperty adds or replaces a property on the DeviceObject.
-// Useful for optional properties or test setup.
-func (o *DeviceObject) SetProperty(id bacnet.PropertyIdentifier, p Property) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.properties[id] = p
-}
-
-func (o *DeviceObject) GetProperty(id bacnet.PropertyIdentifier) Property {
-	o.mu.RLock()
-	defer o.mu.RUnlock()
-	p, ok := o.properties[id]
-	if !ok {
-		return nil
-	}
-	return p
+	return o
 }
 
 // appendToObjectList adds id to Object_List. The list is replaced by an
@@ -188,20 +127,4 @@ func (o *DeviceObject) appendToObjectList(id *encoding.BACnetObjectIdentifier) {
 			return old.Appended(id)
 		})
 	}
-}
-
-// COVProperties returns nil because device objects do not publish COV notifications.
-func (o *DeviceObject) COVProperties() []bacnet.PropertyIdentifier {
-	return nil
-}
-
-// AllPropertyIdentifiers returns all property identifiers present on the device object.
-func (o *DeviceObject) AllPropertyIdentifiers() []bacnet.PropertyIdentifier {
-	o.mu.RLock()
-	defer o.mu.RUnlock()
-	ids := make([]bacnet.PropertyIdentifier, 0, len(o.properties))
-	for id := range o.properties {
-		ids = append(ids, id)
-	}
-	return ids
 }

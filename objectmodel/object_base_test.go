@@ -305,3 +305,54 @@ func TestCustomObjectStatusFlags(t *testing.T) {
 		t.Error("SetStatusFlag on an object without Status_Flags")
 	}
 }
+
+func TestDevicePropertyList(t *testing.T) {
+	_, dev := newTestDevice(t)
+	devObj := dev.DeviceObject()
+
+	list := propertyList(t, devObj)
+	for _, id := range []bacnet.PropertyIdentifier{bacnet.SystemStatus, bacnet.ObjectList,
+		bacnet.ProtocolServicesSupported, bacnet.MaxApduLengthAccepted, bacnet.ApduSegmentTimeout} {
+		if !slices.Contains(list, id) {
+			t.Errorf("Property_List %v lacks %v", list, id)
+		}
+	}
+	for _, id := range []bacnet.PropertyIdentifier{bacnet.ObjectIdentifier, bacnet.ObjectName,
+		bacnet.ObjectTypeProp, bacnet.PropertyList, bacnet.Description} {
+		if slices.Contains(list, id) {
+			t.Errorf("Property_List %v contains %v", list, id)
+		}
+	}
+
+	// An optional property added later is listed.
+	if err := devObj.SetProperty(bacnet.Description, objectmodel.NewCharacterStringProperty(false, "d")); err != nil {
+		t.Fatal(err)
+	}
+	if list := propertyList(t, devObj); !slices.Contains(list, bacnet.Description) {
+		t.Errorf("Property_List %v lacks Description added with SetProperty", list)
+	}
+	if err := devObj.SetProperty(bacnet.PropertyList, objectmodel.NewUnsignedProperty(true, 0)); err == nil {
+		t.Error("Property_List of the device object replaced")
+	}
+}
+
+// Protocol_Services_Supported and Protocol_Object_Types_Supported have one bit
+// per service or object type of the protocol revision, set or not.
+func TestSupportedBitStringSizes(t *testing.T) {
+	services, _ := objectmodel.NewServiceSupportedProperty(true,
+		bacnet.ServicesSupportedReadProperty, bacnet.ServicesSupportedSubscribeCov).MarshalValue()
+	// 50 bits: tag 8 with extended length 8, 6 unused bits, 7 octets.
+	want := []byte{0x85, 0x08, 0x06, 0x04, 0x08, 0, 0, 0, 0, 0}
+	if !slices.Equal(services, want) {
+		t.Errorf("Protocol_Services_Supported = % x, want % x", services, want)
+	}
+
+	types, _ := objectmodel.NewObjectTypesSupportedProperty(true,
+		bacnet.ObjectTypesSupportedDevice, bacnet.ObjectTypesSupportedAnalogInput).MarshalValue()
+	// 65 bits: tag 8 with extended length 10, 7 unused bits, 9 octets;
+	// Analog Input is bit 0, Device bit 8.
+	want = []byte{0x85, 0x0A, 0x07, 0x80, 0x80, 0, 0, 0, 0, 0, 0, 0}
+	if !slices.Equal(types, want) {
+		t.Errorf("Protocol_Object_Types_Supported = % x, want % x", types, want)
+	}
+}
