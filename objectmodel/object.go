@@ -181,12 +181,21 @@ func NewIntegerProperty(readOnly bool, v int32) *IntegerProperty {
 	return &IntegerProperty{value: i, readOnly: readOnly}
 }
 
+// Sizes of Protocol_Services_Supported and Protocol_Object_Types_Supported:
+// one bit per service or object type defined by the protocol revision this
+// stack implements. Clients expect every bit, set or not, to be encoded.
+// Update them when a service or object type is added to the bacnet package.
+const (
+	servicesSupportedBits    = uint(bacnet.ServicesSupportedAuthRequest) + 1
+	objectTypesSupportedBits = uint(bacnet.ObjectTypesSupportedColorTemperature) + 1
+)
+
 // NewServiceSupportedProperty builds a BitString property for ProtocolServicesSupported.
 func NewServiceSupportedProperty(
 	readOnly bool,
 	services ...bacnet.BACnetServicesSupported,
 ) *BitStringProperty {
-	bs := encoding.NewBitString()
+	bs := encoding.NewBitStringLen(servicesSupportedBits)
 	for _, s := range services {
 		bs.SetBit(uint(s))
 	}
@@ -198,7 +207,7 @@ func NewObjectTypesSupportedProperty(
 	readOnly bool,
 	types ...bacnet.BACnetObjectTypesSupported,
 ) *BitStringProperty {
-	bs := encoding.NewBitString()
+	bs := encoding.NewBitStringLen(objectTypesSupportedBits)
 	for _, s := range types {
 		bs.SetBit(uint(s))
 	}

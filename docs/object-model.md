@@ -70,7 +70,11 @@ sh.RegisterCOVServices() // only if the device supports COV
   fails if an object with the same type and instance is already in the
   database.
 - The supported services and object types are declared, not derived: list the
-  ones your device actually provides.
+  ones your device actually provides. Both are encoded with one bit per
+  service or object type of the protocol revision, as the standard requires.
+- The device object is built on `ObjectBase` like any other object: add
+  optional properties (Description, Location, ...) with
+  `device.DeviceObject().SetProperty`, and they appear in its Property_List.
 - With the `gateway` package, each virtual device has its own database: use
   `VirtualDevice.AddObject(obj)` instead of `db.AddObject`.
 
@@ -295,9 +299,7 @@ and the application can access the same object at the same time.
   (`ObjectDatabase.AddDevice`, `AddObject`, `VirtualDevice.AddObject`). A
   client reading Object_List at the same time sees the list either before or
   after the addition.
-- `DeviceObject.SetProperty` is safe for concurrent use, but the device
-  object's Property_List is fixed: a property added this way is readable but
-  not listed.
+- `DeviceObject.SetProperty` is safe for concurrent use.
 
 ## Limitations
 
