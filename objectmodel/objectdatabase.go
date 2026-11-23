@@ -95,8 +95,10 @@ func (db *ObjectDatabase) RemoveObject(objType bacnet.ObjectType, instance uint3
 	return nil
 }
 
-// AddDevice registers a local device. Returns an error if a device with the same
-// device-object instance is already registered.
+// AddDevice registers a local device, with the objects it already holds:
+// a device can be given its objects before joining a database, or move from
+// one database to another. Returns an error, and registers nothing, if the
+// device object or one of its objects is already registered.
 func (db *ObjectDatabase) AddDevice(device *Device) error {
 	devObj := device.DeviceObject()
 	if devObj == nil {
@@ -111,13 +113,35 @@ func (db *ObjectDatabase) AddDevice(device *Device) error {
 		return fmt.Errorf("ObjectIdentifier property has wrong type")
 	}
 	key := uint32(oid.ObjType())<<22 | oid.Instance()&0x3fffff
+	objects := device.Objects()
+	keys := make(map[uint32]Object, len(objects))
+	for _, obj := range objects {
+		id := objectID(obj)
+		if id == nil {
+			return fmt.Errorf("object of device %d has no ObjectIdentifier property", oid.Instance())
+		}
+		k := uint32(id.ObjType())<<22 | id.Instance()&0x3fffff
+		if _, dup := keys[k]; dup || k == key {
+			return fmt.Errorf("device %d holds object %d:%d twice", oid.Instance(), id.ObjType(), id.Instance())
+		}
+		keys[k] = obj
+	}
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	if _, exists := db.objectsByKey[key]; exists {
 		return fmt.Errorf("device with object identifier %d:%d already registered", oid.ObjType(), oid.Instance())
 	}
+	for k := range keys {
+		if _, exists := db.objectsByKey[k]; exists {
+			return fmt.Errorf("object %d:%d of device %d already registered in database", k>>22, k&0x3fffff, oid.Instance())
+		}
+	}
 	devObj.setOwner(device)
 	db.objectsByKey[key] = devObj
+	for k, obj := range keys {
+		obj.setOwner(device)
+		db.objectsByKey[k] = obj
+	}
 	db.devices = append(db.devices, device)
 	return nil
 }

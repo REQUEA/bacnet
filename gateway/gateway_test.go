@@ -423,3 +423,46 @@ func TestGatewayFieldReadWrite(t *testing.T) {
 		t.Errorf("setpoint = %v after rejected write", v)
 	}
 }
+
+// A device keeps its objects when it is removed and added again, to the same
+// or another virtual network.
+func TestGatewayDeviceReAdded(t *testing.T) {
+	f := newFixture(t)
+	f.gw.Start()
+	vn, err := f.gw.AddVirtualNetwork(VirtualNetworkConfig{PortID: 2, Network: virtNet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vd := addMeter(t, vn, 42, 4.2)
+	dev := vd.Device()
+	if err := vn.RemoveDevice(42); err != nil {
+		t.Fatal(err)
+	}
+
+	vd, err = vn.AddDevice(VirtualDeviceConfig{Device: dev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := f.readPV(t, vd.Address(), 2*time.Second); err != nil || v != float32(4.2) {
+		t.Errorf("AI,1 of the re-added device: %v, %v", v, err)
+	}
+
+	if err := vn.RemoveDevice(42); err != nil {
+		t.Fatal(err)
+	}
+	other, err := f.gw.AddVirtualNetwork(VirtualNetworkConfig{PortID: 3, Network: 1002})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vd, err = other.AddDevice(VirtualDeviceConfig{Device: dev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := f.readPV(t, vd.Address(), 2*time.Second); err != nil || v != float32(4.2) {
+		t.Errorf("AI,1 of the device moved to network 1002: %v, %v", v, err)
+	}
+	np, err := f.read(t, vd.Address(), bacnet.NetworkPort, 1, bacnet.NetworkNumberProp)
+	if err != nil || np != uint64(1002) {
+		t.Errorf("Network_Port of the moved device: %v, %v", np, err)
+	}
+}
