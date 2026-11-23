@@ -32,7 +32,7 @@ type WritePropertyMultipleRequest struct {
 }
 
 func (r *WritePropertyMultipleRequest) Marshal() ([]byte, error) {
-	var result []byte //nolint:prealloc
+	var result []byte
 	for _, spec := range r.WriteAccessSpecs {
 		objIDBytes, err := spec.ObjectIdentifier.MarshalTagged(0)
 		if err != nil {

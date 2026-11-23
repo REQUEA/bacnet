@@ -2,6 +2,7 @@ package encoding
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -29,7 +30,7 @@ func TestParseVarLenNotExtendedBelow5(t *testing.T) {
 }
 
 func TestParseVarLenNotExtendedBelow254(t *testing.T) {
-	buf := []byte{
+	header := []byte{
 		byte(5)<<tagNumberShift | 5,
 		42, // data is 42 bytes long
 	}
@@ -37,10 +38,9 @@ func TestParseVarLenNotExtendedBelow254(t *testing.T) {
 	for i := range 42 {
 		expected[i] = byte(i)
 	}
-	buf = append(buf, expected...)
 
 	expectedRemaining := []byte{4, 5}
-	buf = append(buf, expectedRemaining...)
+	buf := slices.Concat(header, expected, expectedRemaining)
 
 	result, remaining, err := parseVarLen(5, buf)
 	if err != nil {
@@ -56,7 +56,7 @@ func TestParseVarLenNotExtendedBelow254(t *testing.T) {
 
 func TestParseVarLenNotExtendedBelow65536(t *testing.T) {
 	dataLen := 4087
-	buf := []byte{
+	header := []byte{
 		byte(5)<<tagNumberShift | 5,
 		254, // length is coded on two bytes
 		uint8((dataLen & 0xff00) >> 8),
@@ -66,10 +66,9 @@ func TestParseVarLenNotExtendedBelow65536(t *testing.T) {
 	for i := range dataLen {
 		expected[i] = byte(i)
 	}
-	buf = append(buf, expected...)
 
 	expectedRemaining := []byte{4, 5}
-	buf = append(buf, expectedRemaining...)
+	buf := slices.Concat(header, expected, expectedRemaining)
 
 	result, remaining, err := parseVarLen(5, buf)
 	if err != nil {
@@ -85,7 +84,7 @@ func TestParseVarLenNotExtendedBelow65536(t *testing.T) {
 
 func TestParseVarLenNotExtended65536AndAbove(t *testing.T) {
 	dataLen := 1284325
-	buf := []byte{
+	header := []byte{
 		byte(5)<<tagNumberShift | 5,
 		255, // length is coded on four bytes
 		uint8((dataLen & 0xff000000) >> 24),
@@ -97,10 +96,9 @@ func TestParseVarLenNotExtended65536AndAbove(t *testing.T) {
 	for i := range dataLen {
 		expected[i] = byte(i)
 	}
-	buf = append(buf, expected...)
 
 	expectedRemaining := []byte{4, 5}
-	buf = append(buf, expectedRemaining...)
+	buf := slices.Concat(header, expected, expectedRemaining)
 
 	result, remaining, err := parseVarLen(5, buf)
 	if err != nil {
@@ -140,7 +138,7 @@ func TestParseVarLenExtendedBelow5(t *testing.T) {
 
 func TestParseVarLenExtendedBelow254(t *testing.T) {
 	dataLen := 42
-	buf := []byte{
+	header := []byte{
 		0xf5,
 		0x66, // extended tag
 		byte(dataLen & 0xff),
@@ -149,10 +147,9 @@ func TestParseVarLenExtendedBelow254(t *testing.T) {
 	for i := range 42 {
 		expected[i] = byte(i)
 	}
-	buf = append(buf, expected...)
 
 	expectedRemaining := []byte{4, 5}
-	buf = append(buf, expectedRemaining...)
+	buf := slices.Concat(header, expected, expectedRemaining)
 
 	result, remaining, err := parseVarLen(15, buf)
 	if err != nil {
@@ -168,7 +165,7 @@ func TestParseVarLenExtendedBelow254(t *testing.T) {
 
 func TestParseVarLenExtendedBelow65536(t *testing.T) {
 	dataLen := 4087
-	buf := []byte{
+	header := []byte{
 		0xf5,
 		0x66, // extended tag
 		254,  // length is coded on two bytes
@@ -179,10 +176,9 @@ func TestParseVarLenExtendedBelow65536(t *testing.T) {
 	for i := range dataLen {
 		expected[i] = byte(i)
 	}
-	buf = append(buf, expected...)
 
 	expectedRemaining := []byte{4, 5}
-	buf = append(buf, expectedRemaining...)
+	buf := slices.Concat(header, expected, expectedRemaining)
 
 	result, remaining, err := parseVarLen(15, buf)
 	if err != nil {
@@ -198,7 +194,7 @@ func TestParseVarLenExtendedBelow65536(t *testing.T) {
 
 func TestParseVarLenExtended65536AndAbove(t *testing.T) {
 	dataLen := 1284325
-	buf := []byte{
+	header := []byte{
 		0xf5,
 		0x66, // extended tag
 		255,  // length is coded on four bytes
@@ -211,10 +207,9 @@ func TestParseVarLenExtended65536AndAbove(t *testing.T) {
 	for i := range dataLen {
 		expected[i] = byte(i)
 	}
-	buf = append(buf, expected...)
 
 	expectedRemaining := []byte{4, 5}
-	buf = append(buf, expectedRemaining...)
+	buf := slices.Concat(header, expected, expectedRemaining)
 
 	result, remaining, err := parseVarLen(15, buf)
 	if err != nil {

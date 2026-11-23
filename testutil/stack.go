@@ -161,7 +161,7 @@ func NewTestStack(t *testing.T, bus *Bus, instanceID uint32, deviceName string, 
 	}
 	addr := &bacnet.BACnetAddress{
 		Network: 0,
-		Mac:     &busMAC{addr: []byte{10, 0, byte(instanceID >> 8), byte(instanceID), 0xBA, 0xC0}},
+		Mac:     &busMAC{addr: []byte{10, 0, byte(instanceID >> 8), byte(instanceID), 0xBA, 0xC0}}, //nolint:gosec // low 16 bits of the instance
 	}
 	ae := applicationlayer.NewApplicationEntity()
 	net := &busNetwork{selfAddr: addr, bus: bus, maxAPDU: maxAPDU}

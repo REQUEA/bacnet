@@ -279,6 +279,9 @@ func (npdu *NPDU) String() string {
 	return result
 }
 
+// maxMACLength is the largest MAC address DLEN/SLEN can describe.
+const maxMACLength = 255
+
 func (npdu *NPDU) MarshalBinary() ([]byte, error) {
 	b := &bytes.Buffer{}
 	b.WriteByte(byte(npdu.Version))
@@ -287,7 +290,11 @@ func (npdu *NPDU) MarshalBinary() ([]byte, error) {
 		_ = binary.Write(b, binary.BigEndian, npdu.Destination.Network)
 		if npdu.Destination.Mac != nil {
 			macBytes := npdu.Destination.Mac.GetBytes()
-			b.WriteByte(byte(len(macBytes)))
+			macLen := len(macBytes)
+			if macLen > maxMACLength {
+				return nil, fmt.Errorf("destination MAC address too long: %d octets", macLen)
+			}
+			b.WriteByte(byte(macLen))
 			b.Write(macBytes)
 		} else {
 			b.WriteByte(0) // DLEN=0 for global broadcast (DNET=0xFFFF, no DADR)
@@ -297,7 +304,11 @@ func (npdu *NPDU) MarshalBinary() ([]byte, error) {
 		_ = binary.Write(b, binary.BigEndian, npdu.Source.Network)
 		if npdu.Source.Mac != nil {
 			macBytes := npdu.Source.Mac.GetBytes()
-			b.WriteByte(byte(len(macBytes)))
+			macLen := len(macBytes)
+			if macLen > maxMACLength {
+				return nil, fmt.Errorf("source MAC address too long: %d octets", macLen)
+			}
+			b.WriteByte(byte(macLen))
 			b.Write(macBytes)
 		} else {
 			b.WriteByte(0)

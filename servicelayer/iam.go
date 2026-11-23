@@ -26,8 +26,10 @@ func (s *IAmService) HandleUnconfServIndication(indication *applicationlayer.APD
 	rawID := bacnet.BACnetObjectIdentifier(
 		uint32(req.iAmDeviceIdentifier.ObjType())<<22 | req.iAmDeviceIdentifier.Instance(),
 	)
-	segVal := bacnet.SegmentationSupport(req.segmentationSupported.Value())
-	segSupported := segVal == bacnet.SegmentationSupportBoth || segVal == bacnet.SegmentationSupportReceive
+	// Compared as received: a value outside the enumeration must not wrap
+	// onto a valid one.
+	segVal := req.segmentationSupported.Value()
+	segSupported := segVal == uint32(bacnet.SegmentationSupportBoth) || segVal == uint32(bacnet.SegmentationSupportReceive)
 	device := objectmodel.NewRemoteDevice(
 		rawID,
 		indication.Source,

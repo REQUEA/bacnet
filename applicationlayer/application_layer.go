@@ -3,6 +3,7 @@ package applicationlayer
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -429,7 +430,7 @@ func (ae *ApplicationEntity) SendConfServRequest(
 
 	device := ae.remoteDeviceCache.Get(dest)
 	if device != nil {
-		transaction.maxPduLength = int(device.MaxAPDULength()) - confReqSegHeaderLen //nolint:gosec
+		transaction.maxPduLength = int(device.MaxAPDULength()) - confReqSegHeaderLen
 		transaction.segmentationSupported = device.SegmentationSupported()
 	} else {
 		transaction.maxPduLength = defaultMaxApduLength - confReqSegHeaderLen
@@ -686,14 +687,14 @@ func (ae *ApplicationEntity) SendConfServResponse(
 	maxApduLength := defaultMaxApduLength
 	device := ae.remoteDeviceCache.Get(source)
 	if device != nil && device.MaxAPDULength() > 0 {
-		maxApduLength = int(device.MaxAPDULength()) //nolint:gosec
+		maxApduLength = int(device.MaxAPDULength())
 	}
 
 	if len(data) == 0 {
 		// SimpleAck
 		ack := SimpleAckHeader{
 			InvokeID:      invokeID,
-			ServiceChoice: int(serviceChoice), //nolint:gosec
+			ServiceChoice: int(serviceChoice),
 		}
 		ackBytes, err := ack.Marshal()
 		if err != nil {
@@ -709,7 +710,7 @@ func (ae *ApplicationEntity) SendConfServResponse(
 		header := ComplexAckHeader{
 			Flags:            ComplexAckFlags{SegmentedRequest: false},
 			InvokeID:         invokeID,
-			ServiceAckChoice: int(serviceChoice), //nolint:gosec
+			ServiceAckChoice: int(serviceChoice),
 		}
 		headerBytes, err := header.Marshal()
 		if err != nil {
@@ -752,13 +753,15 @@ func (ae *ApplicationEntity) SendErrorResponse(
 	}
 	logger.Tracef("send error-response service=%v invokeID=%d to %s class=%v code=%v", serviceChoice, invokeID, source, errClass, errCode)
 	// Error PDU: type|flags, invoke-id, service-choice, error-class (enum), error-code (enum)
-	pdu := []byte{
-		uint8(Error << 4),
-		uint8(invokeID),      //nolint:gosec
-		uint8(serviceChoice), //nolint:gosec
-		(9 << 4) | 1, byte(errClass),
-		(9 << 4) | 1, byte(errCode),
-	}
+	pdu := slices.Concat(
+		[]byte{
+			uint8(Error << 4),
+			uint8(invokeID),      //nolint:gosec // invoke IDs are one octet
+			uint8(serviceChoice), //nolint:gosec // service choices are < 256
+		},
+		encoding.MarshalEnumerated(uint32(errClass)),
+		encoding.MarshalEnumerated(uint32(errCode)),
+	)
 	return ae.networkEntity.NUnitDataRequest(source, false, networklayer.NormalPriority, pdu)
 }
 
@@ -772,7 +775,7 @@ func (ae *ApplicationEntity) SendUnconfirmedService(
 ) error {
 	apdu := make([]byte, 0, 2+len(data))
 	apdu = append(apdu, byte(UnconfirmedServiceRequest<<pduTypeShift))
-	apdu = append(apdu, byte(serviceChoice))
+	apdu = append(apdu, byte(serviceChoice)) //nolint:gosec // service choices are < 256
 	apdu = append(apdu, data...)
 	return ae.networkEntity.NUnitDataRequest(dest, false, priority, apdu)
 }
