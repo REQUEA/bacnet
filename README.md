@@ -31,6 +31,7 @@ This library is still experimental. No API compatibility promise is made.
 - [x] BACnet/SC Hub Function (broadcast/unicast forwarding per ASHRAE 135 Annex AB.5.3)
 - [x] BACnet/SC Node Switch (hub-connected and direct peer topologies)
 - [x] BACnet/SC gateway bridging BACnet/IP and BACnet/SC networks
+- [x] Virtual networks and virtual devices behind a router (ASHRAE 135 Annex H)
 
 # Architecture
 
@@ -38,12 +39,64 @@ Layered stack from bottom to top:
 
 | Layer | Package | Description |
 |-------|---------|-------------|
-| Link | `linklayer/` | BACnet/IP (UDP) and BACnet/SC (WebSocket) transports |
+| Gateway | `gateway/` | Virtual networks and virtual devices behind a router (Annex H) |
+| Link | `linklayer/` | BACnet/IP (UDP), BACnet/SC (WebSocket) and in-memory virtual transports |
 | Network | `networklayer/` | NPDU routing, multi-network forwarding |
 | Application | `applicationlayer/` | APDU state machines, segmentation, transaction management |
 | Service | `servicelayer/` | Service handlers and high-level client API |
 | Object Model | `objectmodel/` | Device and object type definitions with self-marshaling properties |
 | Encoding | `internal/encoding/` | BACnet TLV encoding for all primitive and complex types |
+
+# Virtual Networks (Annex H)
+
+The `gateway` package presents devices that exist only inside your process
+(for example, field devices read over Modbus or LoRaWAN) as ordinary BACnet
+devices on a network behind a router. BACnet clients discover and talk to
+them exactly as they would to physical devices on a remote network.
+
+Each virtual network is an in-memory datalink attached to the router as one
+more port. Each virtual device is a complete, independent stack on that
+datalink, so devices can use the same object identifiers (every device can
+have its own `AnalogInput,1`) and keep their own transactions. The router's
+other ports can use any datalink (BACnet/IP, BACnet/SC).
+
+```go
+// Router with its physical network(s), wired as usual.
+router := networklayer.NewRouterNetworkEntity()
+if err := router.AddPort(ipNetworkPort); err != nil { ... }
+
+gw := gateway.New(router)
+vnet, err := gw.AddVirtualNetwork(gateway.VirtualNetworkConfig{
+    PortID:  2,    // router port ID, unique and != 0
+    Network: 1001, // network number, unique on the internetwork
+})
+
+vd, err := vnet.AddDevice(gateway.VirtualDeviceConfig{
+    Device:    device,  // *objectmodel.Device with its device object
+    EnableCOV: true,
+})
+ai := objectmodel.NewAnalogInputObject(1, "Energy", bacnet.KilowattHours)
+err = vd.AddObject(ai)
+
+gw.Start() // starts the router and sends I-Am for every virtual device
+
+// Later, when the field value changes:
+ai.SetPresentValue(v)
+vd.Services().CheckAndNotifyCOV(ai, bacnet.PresentValue)
+```
+
+- Virtual networks and devices can be added and removed before or after
+  `Start`. A network added later is announced by the router with
+  I-Am-Router-To-Network; a device added later sends its I-Am immediately.
+- Device instances must be unique across all the virtual networks of a gateway.
+- A device's virtual MAC defaults to its device instance on 3 octets
+  (`VirtualNetworkConfig.MACLength`), so device 2001 is at `1001/0007D1`.
+  Set `VirtualDeviceConfig.MAC` to choose it yourself.
+- `vd.Services()` is the device's own service handler: use it for COV, or to
+  act as a client on behalf of the device.
+- Clients must use a **global** (or directed) Who-Is to discover virtual
+  devices. A local broadcast Who-Is on the BACnet/IP network is, correctly,
+  not forwarded by the router to the virtual network.
 
 # Building
 
@@ -107,6 +160,22 @@ Bridges BACnet/IP and BACnet/SC networks:
 ```sh
 go run ./main/sc_hub_gateway
 ```
+
+## Virtual Network Gateway
+
+A BACnet/IP router with a virtual network behind it, holding simulated
+devices. Each device has an Analog Input whose value changes every 5 seconds
+and is published with COV notifications:
+
+```sh
+go run ./main/virtual_gateway -ip 192.168.1.10 -prefix 24 -vnet 1001 -devices 3
+```
+
+The devices appear on the BACnet/IP network as instances 2001, 2002 and 2003 on
+network 1001, behind this router.
+
+Flags: `-ip`, `-port`, `-prefix`, `-net` (BACnet/IP network number), `-vnet`
+(virtual network number), `-devices`, `-first-instance`
 
 ## Complex Device
 
