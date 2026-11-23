@@ -98,7 +98,7 @@ func (e *RouterNetworkEntity) GetMaxPDULength(dnet bacnet.NetworkNumber) uint {
 			return p.datalinkPort.MaxPDULength()
 		}
 	}
-	if entry, ok := e.routingTable[dnet]; ok {
+	if entry, ok := e.lookupRoute(dnet); ok {
 		return entry.Port.datalinkPort.MaxPDULength()
 	}
 	return 480 // safe minimum per ASHRAE 135
@@ -185,7 +185,7 @@ routeloop:
 					continue routeloop
 				}
 			}
-			dest, ok := e.routingTable[dnet]
+			dest, ok := e.lookupRoute(dnet)
 			if ok {
 				npdu.HopCount--
 				if npdu.HopCount > 0 {
@@ -376,7 +376,7 @@ func (e *RouterNetworkEntity) handleWhoIsRouterToNetwork(source *Port, sadr bacn
 			}
 		}
 		logger.Trace("checking routing table")
-		_, ok := e.routingTable[dnet]
+		_, ok := e.lookupRoute(dnet)
 		if ok {
 			logger.Trace("DNET ", dnet, " found in routing table. Replying to source")
 			// TODO: check for availability of the link
@@ -416,7 +416,7 @@ func (e *RouterNetworkEntity) handleWhoIsRouterToNetwork(source *Port, sadr bacn
 		// and send an I-Am-Router-To-Network message using broadcast MAC
 		// on the source Port
 		dnets := make([]bacnet.NetworkNumber, 0)
-		for dnet, entry := range e.routingTable {
+		for dnet, entry := range e.routesSnapshot() {
 			if entry.Port.Dnet != source.Dnet {
 				dnets = append(dnets, dnet)
 			}
@@ -504,7 +504,7 @@ func (e *RouterNetworkEntity) handleInitializeRoutingTable(source *Port, sadr ba
 			}
 		}
 		if portID == 0 {
-			delete(e.routingTable, dnet)
+			e.deleteRoute(dnet)
 		} else {
 			newPort := e.getPort(int(portID))
 			if newPort == nil {
@@ -521,7 +521,8 @@ func (e *RouterNetworkEntity) handleInitializeRoutingTable(source *Port, sadr ba
 
 func (e *RouterNetworkEntity) prepareInitializeRoutingTableContent() []byte {
 	result := &bytes.Buffer{}
-	numberOfPorts := len(e.routingTable)
+	routes := e.routesSnapshot()
+	numberOfPorts := len(routes)
 	if numberOfPorts == 0 {
 		return nil
 	}
@@ -530,7 +531,7 @@ func (e *RouterNetworkEntity) prepareInitializeRoutingTableContent() []byte {
 		// TODO log message
 		return nil
 	}
-	for dnet, entry := range e.routingTable {
+	for dnet, entry := range routes {
 		err = binary.Write(result, binary.BigEndian, dnet)
 		if err != nil {
 			// TODO log message
