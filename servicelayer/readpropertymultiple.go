@@ -71,7 +71,7 @@ type ReadPropertyMultipleRequest struct {
 }
 
 func (r *ReadPropertyMultipleRequest) Marshal() ([]byte, error) {
-	var result []byte //nolint:prealloc
+	var result []byte
 	for _, spec := range r.AccessSpecs {
 		objIDBytes, err := spec.ObjectIdentifier.MarshalTagged(0)
 		if err != nil {
@@ -164,7 +164,7 @@ func (r *ReadPropertyMultipleRequest) Unmarshal(buf []byte) ([]byte, error) {
 // marshalRPMAck marshals a ReadPropertyMultiple-ACK from a list of ReadAccessSpecs.
 // For each spec, it reads each requested property from the local device and encodes the result.
 func (sh *ServiceHandler) marshalRPMAck(specs []ReadAccessSpec) ([]byte, error) {
-	var result []byte //nolint:prealloc
+	var result []byte
 	for _, spec := range specs {
 		src, _ := sh.resolveObject(spec.ObjectIdentifier.ObjType(), spec.ObjectIdentifier.Instance())
 
@@ -269,12 +269,10 @@ func marshalOnePropertyResult(
 
 // marshalPropertyError encodes a propertyAccessError [5] result element.
 func marshalPropertyError(errClass bacnet.ErrorClass, errCode bacnet.ErrorCode) []byte {
-	return []byte{
-		openingTag(5),
-		(9 << 4) | 1, byte(errClass), // error-class: enumerated
-		(9 << 4) | 1, byte(errCode), // error-code: enumerated
-		closingTag(5),
-	}
+	result := []byte{openingTag(5)}
+	result = append(result, encoding.MarshalEnumerated(uint32(errClass))...) // error-class
+	result = append(result, encoding.MarshalEnumerated(uint32(errCode))...)  // error-code
+	return append(result, closingTag(5))
 }
 
 // PropertyResult holds the result for one property reference in a ReadPropertyMultiple-ACK.

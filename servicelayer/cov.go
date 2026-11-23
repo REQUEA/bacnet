@@ -110,7 +110,7 @@ func isOpeningTag(buf []byte, tag uint) bool {
 	}
 	hi := (b & 0xF0) >> 4
 	if hi == 0x0F {
-		return len(buf) >= 2 && buf[1] == byte(tag)
+		return len(buf) >= 2 && uint(buf[1]) == tag
 	}
 	return uint(hi) == tag
 }
@@ -125,7 +125,7 @@ func isClosingTag(buf []byte, tag uint) bool {
 	}
 	hi := (b & 0xF0) >> 4
 	if hi == 0x0F {
-		return len(buf) >= 2 && buf[1] == byte(tag)
+		return len(buf) >= 2 && uint(buf[1]) == tag
 	}
 	return uint(hi) == tag
 }
@@ -144,18 +144,18 @@ func skipTag(buf []byte) []byte {
 	return buf[1:]
 }
 
-func openingTagBytes(tag uint) []byte {
+func openingTagBytes(tag byte) []byte {
 	if tag < 15 {
-		return []byte{byte(tag<<4) | 0x0E}
+		return []byte{tag<<4 | 0x0E}
 	}
-	return []byte{0xFE, byte(tag)}
+	return []byte{0xFE, tag}
 }
 
-func closingTagBytes(tag uint) []byte {
+func closingTagBytes(tag byte) []byte {
 	if tag < 15 {
-		return []byte{byte(tag<<4) | 0x0F}
+		return []byte{tag<<4 | 0x0F}
 	}
-	return []byte{0xFF, byte(tag)}
+	return []byte{0xFF, tag}
 }
 
 // --- SubscribeCOVRequest ---

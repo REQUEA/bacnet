@@ -537,7 +537,7 @@ func (s *ServerTransactionSegmentedResponseState) sendNextSegments() {
 			InvokeID:           tr.ID.InvokeID,
 			SequenceNumber:     seqNum,
 			ProposedWindowSize: tr.ActualWindowSize,
-			ServiceAckChoice:   int(tr.serviceChoice), //nolint:gosec
+			ServiceAckChoice:   int(tr.serviceChoice),
 		}
 		headerBytes, err := header.Marshal()
 		if err != nil {
@@ -575,7 +575,7 @@ func (s *ServerTransactionSegmentedResponseState) HandleSegmentAckPdu(header *Se
 			return
 		}
 		// Advance window: compute how many segments were acked
-		nackedSegs := int((header.SequenceNumber-tr.InitialSequenceNumber+256)%256) + 1 //nolint:gosec
+		nackedSegs := int((header.SequenceNumber-tr.InitialSequenceNumber+256)%256) + 1
 		tr.requestOffset += nackedSegs * tr.maxPduLength
 		if tr.requestOffset > len(tr.responsePdu) {
 			tr.requestOffset = len(tr.responsePdu)

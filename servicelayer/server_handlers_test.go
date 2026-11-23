@@ -132,8 +132,7 @@ func buildReadPropertyBytes(objType uint16, instance uint32, propID uint32) []by
 func buildConfirmedServiceAPDU(invokeID uint, serviceChoice bacnet.BACnetConfirmedServiceChoice, payload []byte) []byte {
 	// Byte 0: type=ConfirmedServiceRequest (0), SA=1 → 0x02
 	// Byte 1: maxSegs=0 (unspecified), maxResp=4 (1024 bytes) → 0x04
-	apdu := []byte{0x02, 0x04, byte(invokeID), byte(serviceChoice)}
-	return append(apdu, payload...)
+	return append([]byte{0x02, 0x04, byte(invokeID), byte(serviceChoice)}, payload...)
 }
 
 // injectAndWait injects an APDU indication and waits for async processing.

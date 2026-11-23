@@ -122,8 +122,7 @@ func segConfReqPDU(invokeID, seqNum, windowSize, maxSegs, maxResp, serviceChoice
 		flags |= 0x04
 	}
 	segsResp := (maxSegs << 4) | maxResp
-	pdu := []byte{flags, segsResp, invokeID, seqNum, windowSize, serviceChoice}
-	return append(pdu, data...)
+	return append([]byte{flags, segsResp, invokeID, seqNum, windowSize, serviceChoice}, data...)
 }
 
 // complexAckSegPDU builds a raw segmented ComplexAck APDU.
@@ -134,8 +133,7 @@ func complexAckSegPDU(invokeID, seqNum, windowSize, serviceChoice byte, moreSegm
 		flags |= 0x04
 	}
 	typeFlag := uint8(ComplexAck<<4) | flags
-	pdu := []byte{typeFlag, invokeID, seqNum, windowSize, serviceChoice}
-	return append(pdu, data...)
+	return append([]byte{typeFlag, invokeID, seqNum, windowSize, serviceChoice}, data...)
 }
 
 // --- Test 1: Server rejects follow-up segment with mismatched APDU attributes ---

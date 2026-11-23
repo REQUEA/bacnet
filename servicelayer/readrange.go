@@ -327,7 +327,7 @@ func (sh *ServiceHandler) ReadRange(
 		} else if count < math.MinInt16 {
 			count = math.MinInt16
 		}
-		p.count.SetValue(int16(count)) //nolint:gosec
+		p.count.SetValue(int16(count))
 		req.rangeByPosition.Set(&p)
 	} else if spec.BySequenceNumber != nil {
 		var p bySequenceNumber
@@ -338,7 +338,7 @@ func (sh *ServiceHandler) ReadRange(
 		} else if count < math.MinInt16 {
 			count = math.MinInt16
 		}
-		p.count.SetValue(int16(count)) //nolint:gosec
+		p.count.SetValue(int16(count))
 		req.rangeBySequenceNumber.Set(&p)
 	} else if spec.ByTime != nil {
 		var p byTime
@@ -349,7 +349,7 @@ func (sh *ServiceHandler) ReadRange(
 		} else if count < math.MinInt16 {
 			count = math.MinInt16
 		}
-		p.count.SetValue(int16(count)) //nolint:gosec
+		p.count.SetValue(int16(count))
 		req.rangeByTime.Set(&p)
 	}
 

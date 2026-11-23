@@ -336,7 +336,7 @@ func (o ObjectID) Encode() (uint32, error) {
 
 func ObjectIDFromUint32(v uint32) ObjectID {
 	return ObjectID{
-		Type:     ObjectType(v >> instanceBits), //nolint:gosec
+		Type:     ObjectType(v >> instanceBits),
 		Instance: BACnetObjectIdentifier(v & MaxInstance),
 	}
 }
@@ -446,7 +446,7 @@ func (s *BitString) SetBit(position uint) *BitString {
 	bitIndex := 7 - (position % 8)
 	if octetIndex >= uint(len(s.octets)) {
 		// need to grow octets
-		fill := make([]byte, int(octetIndex)-len(s.octets)+1) //nolint:gosec
+		fill := make([]byte, int(octetIndex)-len(s.octets)+1)
 		s.octets = append(s.octets, fill...)
 		s.unusedBits = 8
 	}
@@ -532,9 +532,9 @@ func (a *BACnetArray[T]) SetAt(position uint, v any) error {
 		if !ok {
 			return fmt.Errorf("new size should be an unsigned int")
 		}
-		if int(newSize) < len(a.array) { //nolint:gosec
+		if int(newSize) < len(a.array) {
 			a.array = a.array[:newSize]
-		} else if int(newSize) > len(a.array) { //nolint:gosec
+		} else if int(newSize) > len(a.array) {
 			arrayCopy := make([]T, newSize)
 			copy(arrayCopy, a.array)
 			a.array = arrayCopy
@@ -542,7 +542,7 @@ func (a *BACnetArray[T]) SetAt(position uint, v any) error {
 		return nil
 	}
 	index := position - 1
-	if int(index) >= len(a.array) { //nolint:gosec
+	if int(index) >= len(a.array) {
 		return fmt.Errorf("out of bound")
 	}
 	newValue, ok := v.(T)
@@ -557,7 +557,7 @@ func (a *BACnetArray[T]) Get(position uint) (any, error) {
 	if position == 0 {
 		return uint(len(a.array)), nil
 	}
-	index := int(position - 1) //nolint:gosec
+	index := int(position - 1)
 	if index >= len(a.array) {
 		return nil, fmt.Errorf("out of bound")
 	}

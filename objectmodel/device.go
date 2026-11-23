@@ -81,7 +81,7 @@ func NewDeviceObject(
 	properties := make(map[bacnet.PropertyIdentifier]Property)
 
 	properties[bacnet.ObjectIdentifier] = NewObjectIdentifierProperty(
-		true, uint16(id>>22), uint32(id)&0x3fffff, //nolint:gosec
+		true, uint16(id>>22), uint32(id)&0x3fffff,
 	)
 	properties[bacnet.ObjectName] = NewCharacterStringProperty(false, objectName)
 	properties[bacnet.ObjectTypeProp] = NewEnumeratedProperty(true, uint32(bacnet.BacnetDevice))
@@ -98,7 +98,7 @@ func NewDeviceObject(
 	properties[bacnet.ProtocolObjectTypesSupported] = NewObjectTypesSupportedProperty(true, objectTypesSupported...)
 	objectList := NewBACnetArrayProperty[*encoding.BACnetObjectIdentifier](true)
 	selfID := &encoding.BACnetObjectIdentifier{}
-	selfID.SetFromValues(uint16(id>>22), uint32(id)&0x3fffff) //nolint:gosec
+	selfID.SetFromValues(uint16(id>>22), uint32(id)&0x3fffff)
 	objectList.value.Append(selfID)
 	properties[bacnet.ObjectList] = objectList
 	properties[bacnet.MaxApduLengthAccepted] = NewUnsignedProperty(true, maxApduLenAccepted)

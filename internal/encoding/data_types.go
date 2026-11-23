@@ -1,10 +1,14 @@
 package encoding
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"reflect"
 )
+
+// maxTagNumber is the largest BACnet tag number (255 is reserved).
+const maxTagNumber = 254
 
 const (
 	applicationTagNull            byte = 0x00
@@ -89,12 +93,10 @@ func (u *Unsigned8) MarshalPrimitive() ([]byte, error) {
 }
 
 func (u *Unsigned8) MarshalTagged(tag uint) ([]byte, error) {
-	data := make([]byte, 0)
-	result := make([]byte, 0)
-	tagLen := createTagLen(byte(tag), uint(len(data)))
-	result = append(result, tagLen...)
-	result = append(result, u.value)
-	return result, nil
+	if tag > maxTagNumber {
+		return nil, fmt.Errorf("tag number %d out of range", tag)
+	}
+	return append(createTagLen(byte(tag), 1), u.value), nil
 }
 
 type UnsignedBase[T uint16 | uint32 | uint64] struct {
@@ -145,11 +147,10 @@ func (u *UnsignedBase[T]) MarshalTagged(tag uint) ([]byte, error) {
 	if len(data) == 0 {
 		data = append(data, 0)
 	}
-	result := make([]byte, 0)
-	tagLen := createTagLen(byte(tag), uint(len(data)))
-	result = append(result, tagLen...)
-	result = append(result, data...)
-	return result, nil
+	if tag > maxTagNumber {
+		return nil, fmt.Errorf("tag number %d out of range", tag)
+	}
+	return append(createTagLen(byte(tag), uint(len(data))), data...), nil
 }
 
 func createTagLen(tag byte, length uint) []byte {
@@ -157,10 +158,10 @@ func createTagLen(tag byte, length uint) []byte {
 	if length < 5 {
 		if tag > 14 {
 			// extended tag
-			result = append(result, (0xf<<tagNumberShift)|(uint8(length)&lvtMask)) //nolint:gosec
+			result = append(result, (0xf<<tagNumberShift)|(uint8(length)&lvtMask))
 			result = append(result, tag)
 		} else {
-			result = append(result, (tag<<tagNumberShift)|(uint8(length)&lvtMask)) //nolint:gosec
+			result = append(result, (tag<<tagNumberShift)|(uint8(length)&lvtMask))
 		}
 		return result
 	}
@@ -212,13 +213,15 @@ func (i *Integer16) Value() int16     { return i.value }
 func (i *Integer16) SetValue(v int16) { i.value = v }
 
 func (i *Integer16) MarshalPrimitive() ([]byte, error) {
+	// Signed values are encoded in two's complement: the conversions to
+	// unsigned types below are intended.
 	if i.value >= -128 && i.value <= 127 {
-		return []byte{(applicationTagSignedInt << tagNumberShift) | 1, byte(i.value)}, nil
+		return []byte{(applicationTagSignedInt << tagNumberShift) | 1, byte(i.value)}, nil //nolint:gosec // two's complement
 	}
-	return []byte{
-		(applicationTagSignedInt << tagNumberShift) | 2,
-		byte(uint16(i.value) >> 8), byte(i.value),
-	}, nil
+	return binary.BigEndian.AppendUint16(
+		[]byte{(applicationTagSignedInt << tagNumberShift) | 2},
+		uint16(i.value), //nolint:gosec // two's complement
+	), nil
 }
 
 // Integer represents a BACnet signed integer (application tag 3) for int32 values.
@@ -255,7 +258,7 @@ func (i *Integer) MarshalPrimitive() ([]byte, error) {
 	v := i.value
 	switch {
 	case v >= -128 && v <= 127:
-		return []byte{(applicationTagSignedInt << tagNumberShift) | 1, byte(v)}, nil
+		return []byte{(applicationTagSignedInt << tagNumberShift) | 1, byte(v)}, nil //nolint:gosec // two's complement
 	case v >= -32768 && v <= 32767:
 		return []byte{
 			(applicationTagSignedInt << tagNumberShift) | 2,
@@ -286,13 +289,13 @@ func (r *Real) SetValue(v float32) { r.value = v }
 
 func (r *Real) MarshalPrimitive() ([]byte, error) {
 	bits := math.Float32bits(r.value)
-	return []byte{
-		(applicationTagReal << tagNumberShift) | 4,
-		byte(bits >> 24), byte(bits >> 16), byte(bits >> 8), byte(bits),
-	}, nil
+	return binary.BigEndian.AppendUint32([]byte{(applicationTagReal << tagNumberShift) | 4}, bits), nil
 }
 
 func (r *Real) MarshalTagged(tag uint) ([]byte, error) {
+	if tag > maxTagNumber {
+		return nil, fmt.Errorf("tag number %d out of range", tag)
+	}
 	bits := math.Float32bits(r.value)
 	result := make([]byte, 0, 6)
 	if tag < 15 {
@@ -300,7 +303,7 @@ func (r *Real) MarshalTagged(tag uint) ([]byte, error) {
 	} else {
 		result = append(result, byte(0xf<<4)|classMask|4, byte(tag))
 	}
-	return append(result, byte(bits>>24), byte(bits>>16), byte(bits>>8), byte(bits)), nil
+	return binary.BigEndian.AppendUint32(result, bits), nil
 }
 
 func (r *Real) Unmarshal(buf []byte) ([]byte, error) {
@@ -329,11 +332,7 @@ func (d *Double) SetValue(v float64) { d.value = v }
 
 func (d *Double) MarshalPrimitive() ([]byte, error) {
 	bits := math.Float64bits(d.value)
-	return []byte{
-		(applicationTagDouble << tagNumberShift) | 8,
-		byte(bits >> 56), byte(bits >> 48), byte(bits >> 40), byte(bits >> 32),
-		byte(bits >> 24), byte(bits >> 16), byte(bits >> 8), byte(bits),
-	}, nil
+	return binary.BigEndian.AppendUint64([]byte{(applicationTagDouble << tagNumberShift) | 8}, bits), nil
 }
 
 func (d *Double) Unmarshal(buf []byte) ([]byte, error) {
@@ -374,7 +373,14 @@ func (b *Boolean) MarshalPrimitive() ([]byte, error) {
 }
 
 func (b *Boolean) MarshalTagged(tag uint) ([]byte, error) {
-	return []byte{byte(tag<<4) | classMask | b.lvt()}, nil
+	if tag > maxTagNumber {
+		return nil, fmt.Errorf("tag number %d out of range", tag)
+	}
+	if tag < 15 {
+		return []byte{byte(tag)<<tagNumberShift | classMask | b.lvt()}, nil
+	}
+	// extended tag number in the following octet
+	return []byte{0xf<<tagNumberShift | classMask | b.lvt(), byte(tag)}, nil
 }
 
 func (b *Boolean) Unmarshal(buf []byte) ([]byte, error) {
@@ -424,35 +430,22 @@ func (u *BACnetObjectIdentifier) SetFromValues(objType uint16, instance uint32) 
 }
 
 func (u *BACnetObjectIdentifier) MarshalPrimitive() ([]byte, error) {
-	result := make([]byte, 0)
 	value := uint32(u.objType)<<22 | (u.instance & 0x3fffff)
-	result = append(result,
-		(applicationTagObjectID<<tagNumberShift)|0b100, // tag + len(4)
-		byte(value>>24),
-		byte(value>>16),
-		byte(value>>8),
-		byte(value&0xff),
-	)
-	return result, nil
+	header := []byte{(applicationTagObjectID << tagNumberShift) | 0b100} // tag + len(4)
+	return binary.BigEndian.AppendUint32(header, value), nil
 }
 
 func (u *BACnetObjectIdentifier) MarshalTagged(tag uint8) ([]byte, error) {
 	value := uint32(u.objType)<<22 | (u.instance & 0x3fffff)
-	var header []byte
+	header := make([]byte, 0, 6)
 	if tag < 15 {
 		// context-class tag: (tagNum<<4) | classMask | len(4)
-		header = []byte{(tag << tagNumberShift) | classMask | 4}
+		header = append(header, (tag<<tagNumberShift)|classMask|4)
 	} else {
 		// extended context-class tag
-		header = []byte{(0xf << tagNumberShift) | classMask | 4, tag}
+		header = append(header, (0xf<<tagNumberShift)|classMask|4, tag)
 	}
-	result := append(header,
-		byte(value>>24),
-		byte(value>>16),
-		byte(value>>8),
-		byte(value&0xff),
-	)
-	return result, nil
+	return binary.BigEndian.AppendUint32(header, value), nil
 }
 
 type Enumerated struct {
@@ -499,6 +492,12 @@ func NewEnumerated(v uint32) *Enumerated {
 	return e
 }
 
+// MarshalEnumerated encodes v as an application-tagged Enumerated.
+func MarshalEnumerated(v uint32) []byte {
+	b, _ := NewEnumerated(v).MarshalPrimitive() // cannot fail: the tag number is fixed
+	return b
+}
+
 // CharacterString represents a BACnet application-tagged character string (tag 7).
 type CharacterString struct {
 	value string
@@ -515,6 +514,9 @@ func (cs *CharacterString) MarshalPrimitive() ([]byte, error) {
 }
 
 func (cs *CharacterString) MarshalTagged(tag uint) ([]byte, error) {
+	if tag > maxTagNumber {
+		return nil, fmt.Errorf("tag number %d out of range", tag)
+	}
 	encoded := append([]byte{0x00}, []byte(cs.value)...)
 	result := createTagLen(byte(tag), uint(len(encoded)))
 	result[0] |= classMask
@@ -552,13 +554,13 @@ func (bs *BitString) SetBit(n uint) *BitString {
 	octetIndex := n / 8
 	bitIndex := 7 - (n % 8)
 	if octetIndex >= uint(len(bs.octets)) {
-		fill := make([]byte, int(octetIndex)-len(bs.octets)+1) //nolint:gosec
+		fill := make([]byte, int(octetIndex)-len(bs.octets)+1)
 		bs.octets = append(bs.octets, fill...)
 		bs.unusedBits = 8
 	}
 	bs.octets[len(bs.octets)-1] |= (1 << bitIndex)
-	if bs.unusedBits > uint8(bitIndex) { //nolint:gosec
-		bs.unusedBits = uint8(bitIndex) //nolint:gosec
+	if bs.unusedBits > uint8(bitIndex) {
+		bs.unusedBits = uint8(bitIndex)
 	}
 	return bs
 }
@@ -582,6 +584,9 @@ func (bs *BitString) MarshalPrimitive() ([]byte, error) {
 }
 
 func (bs *BitString) MarshalTagged(tag uint) ([]byte, error) {
+	if tag > maxTagNumber {
+		return nil, fmt.Errorf("tag number %d out of range", tag)
+	}
 	data := append([]byte{bs.unusedBits}, bs.octets...)
 	result := createTagLen(byte(tag), uint(len(data)))
 	result[0] |= classMask
@@ -624,7 +629,7 @@ func (a *BACnetArray[T]) Len() uint { return uint(len(a.elements)) }
 
 // Get returns the element at the given 1-based index.
 func (a *BACnetArray[T]) Get(index uint) (T, error) {
-	if index == 0 || int(index) > len(a.elements) { //nolint:gosec
+	if index == 0 || int(index) > len(a.elements) {
 		var zero T
 		return zero, fmt.Errorf("index %d out of bounds (len=%d)", index, len(a.elements))
 	}
@@ -690,10 +695,7 @@ func (d *Date) Unmarshal(buf []byte) ([]byte, error) {
 }
 
 func (d *Date) MarshalPrimitive() ([]byte, error) {
-	return []byte{
-		(applicationTagDate << tagNumberShift) | 4,
-		byte(d.value >> 24), byte(d.value >> 16), byte(d.value >> 8), byte(d.value),
-	}, nil
+	return binary.BigEndian.AppendUint32([]byte{(applicationTagDate << tagNumberShift) | 4}, d.value), nil
 }
 
 type Time struct {
@@ -810,7 +812,7 @@ func (a *Abstract) Unmarshal(buf []byte) ([]byte, error) {
 					} else {
 						length = uint(0)
 						for i := range 4 {
-							length = (length << 8) | uint(buf[endOffset+offset+uint(i)]) //nolint:gosec
+							length = (length << 8) | uint(buf[endOffset+offset+uint(i)])
 						}
 						offset += 4 + length
 					}
@@ -853,7 +855,7 @@ func (a *Abstract) Unmarshal(buf []byte) ([]byte, error) {
 				} else {
 					length = uint(0)
 					for i := range 4 {
-						length = (length << 8) | uint(buf[endOffset+offset+uint(i)]) //nolint:gosec
+						length = (length << 8) | uint(buf[endOffset+offset+uint(i)])
 					}
 					offset += 4 + length
 				}
@@ -978,9 +980,9 @@ func parseVarLen(tag uint, buf []byte) ([]byte, []byte, error) {
 			return nil, nil, fmt.Errorf("buffer too short for extended length")
 		}
 		if buf[offset] < 254 {
-			length = uint(buf[offset]) //nolint:gosec
+			length = uint(buf[offset])
 			offset++
-		} else if buf[offset] == 254 { //nolint:gosec
+		} else if buf[offset] == 254 {
 			offset++
 			if uint(len(buf)) <= offset+1 {
 				return nil, nil, fmt.Errorf("buffer too short for 2-byte extended length")
@@ -1001,7 +1003,7 @@ func parseVarLen(tag uint, buf []byte) ([]byte, []byte, error) {
 			}
 		}
 	}
-	if len(buf)-int(offset) < int(length) { //nolint:gosec
+	if len(buf)-int(offset) < int(length) {
 		return nil, buf, fmt.Errorf("buffer too short")
 	}
 	return buf[offset : offset+length], buf[offset+length:], nil

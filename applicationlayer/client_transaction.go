@@ -114,7 +114,7 @@ func (t *ClientTransaction) fillWindow() {
 	seqNum := t.InitialSequenceNumber
 	offset := t.requestOffset
 	maxApduLength := t.applicationEntity.networkEntity.GetMaxPDULength(t.Dest.Network)
-	maxResp := MaxRespFromPduLen(int(maxApduLength)) //nolint:gosec
+	maxResp := MaxRespFromPduLen(int(maxApduLength))
 	for i := uint(0); i < t.ActualWindowSize; i++ {
 		end := offset + t.maxPduLength
 		if end > len(t.requestPdu) {
@@ -269,7 +269,7 @@ func (s *ClientTransactionIdleState) HandleConfServRequest(
 ) {
 	tr := s.transaction
 	maxApduLength := tr.applicationEntity.networkEntity.GetMaxPDULength(dest.Network)
-	if len(tr.requestPdu) > int(maxApduLength) { //nolint:gosec
+	if len(tr.requestPdu) > int(maxApduLength) {
 		// SendConfirmedSegmented
 		tr.SentAllSegments = false
 		tr.RetryCount = 0
@@ -285,7 +285,7 @@ func (s *ClientTransactionIdleState) HandleConfServRequest(
 		tr.state = &ClientTransactionSegmentedRequestState{tr}
 	} else {
 		// SendConfirmedUnsegmented
-		maxResp := MaxRespFromPduLen(int(maxApduLength)) //nolint:gosec
+		maxResp := MaxRespFromPduLen(int(maxApduLength))
 		header := ConfirmedServiceRequestHeader{
 			Flags: ConfServFlags{
 				SegmentedRequest:          false,
@@ -327,7 +327,7 @@ func (s *ClientTransactionAwaitConfirmationState) HandleSimpleAckPdu(
 	// SimpleACK_Received
 	tr := s.transaction
 	tr.RequestTimer.Stop()
-	serviceChoice := bacnet.BACnetConfirmedServiceChoice(header.ServiceChoice) //nolint:gosec
+	serviceChoice := bacnet.BACnetConfirmedServiceChoice(header.ServiceChoice)
 	apduInd := &APDUIndication{
 		Source:        indication.Source,
 		ExpectedReply: false,
@@ -347,7 +347,7 @@ func (s *ClientTransactionAwaitConfirmationState) HandleComplexAckPdu(
 	if header.Flags.SegmentedRequest {
 		if header.SequenceNumber == 0 {
 			// SegmentedComplexACK_Received: record initial response parameters for consistency checks
-			tr.initialResponseServiceChoice = bacnet.BACnetConfirmedServiceChoice(header.ServiceAckChoice) //nolint:gosec
+			tr.initialResponseServiceChoice = bacnet.BACnetConfirmedServiceChoice(header.ServiceAckChoice)
 
 			tr.responsePdu = append(tr.responsePdu, serviceAck...)
 			tr.RequestTimer.Stop()
@@ -379,7 +379,7 @@ func (s *ClientTransactionAwaitConfirmationState) HandleComplexAckPdu(
 		// UnsegmentedComplexACK_Received
 		tr.RequestTimer.Stop()
 		tr.responsePdu = serviceAck
-		serviceChoice := bacnet.BACnetConfirmedServiceChoice(header.ServiceAckChoice) //nolint:gosec
+		serviceChoice := bacnet.BACnetConfirmedServiceChoice(header.ServiceAckChoice)
 		apduInd := &APDUIndication{
 			Source:        indication.Source,
 			ExpectedReply: false,
@@ -449,7 +449,7 @@ func (s *ClientTransactionSegmentedRequestState) HandleSimpleAckPdu(
 	if tr.SentAllSegments { //nolint:dupl
 		// SimpleACK_Received
 		tr.SegmentTimer.Stop()
-		serviceChoice := bacnet.BACnetConfirmedServiceChoice(header.ServiceChoice) //nolint:gosec
+		serviceChoice := bacnet.BACnetConfirmedServiceChoice(header.ServiceChoice)
 		apduInd := &APDUIndication{
 			Source:        indication.Source,
 			ExpectedReply: false,
@@ -551,7 +551,7 @@ func (s *ClientTransactionSegmentedRequestState) HandleComplexAckPdu(
 		if tr.SentAllSegments { //nolint:dupl
 			// UnsegmentedComplexACK_Received
 			tr.SegmentTimer.Stop()
-			serviceChoice := bacnet.BACnetConfirmedServiceChoice(header.ServiceAckChoice) //nolint:gosec
+			serviceChoice := bacnet.BACnetConfirmedServiceChoice(header.ServiceAckChoice)
 			apduInd := &APDUIndication{
 				Source:        indication.Source,
 				ExpectedReply: false,
@@ -634,7 +634,7 @@ func (s *ClientTransactionSegmentedRequestState) HandleSegmentAckPdu(_ *networkl
 			tr.state = &ClientTransactionAwaitConfirmationState{tr}
 		} else {
 			// NewACK_Received
-			nackedSegs := int((header.SequenceNumber-tr.InitialSequenceNumber+256)%256) + 1 //nolint:gosec
+			nackedSegs := int((header.SequenceNumber-tr.InitialSequenceNumber+256)%256) + 1
 			tr.requestOffset += nackedSegs * tr.maxPduLength
 			if tr.requestOffset > len(tr.requestPdu) {
 				tr.requestOffset = len(tr.requestPdu)
@@ -708,7 +708,7 @@ func (s *ClientTransactionSegmentedConfState) HandleComplexAckPdu(
 	tr := s.transaction
 	if header.Flags.SegmentedRequest {
 		// NewSegmentReceived_InconsistentAttributes: abort if service choice changed.
-		if bacnet.BACnetConfirmedServiceChoice(header.ServiceAckChoice) != tr.initialResponseServiceChoice { //nolint:gosec
+		if bacnet.BACnetConfirmedServiceChoice(header.ServiceAckChoice) != tr.initialResponseServiceChoice {
 			tr.SegmentTimer.Stop()
 			abortHeader := &AbortHeader{
 				SentByServer: false,
