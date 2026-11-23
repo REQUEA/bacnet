@@ -157,3 +157,35 @@ func TestGatewayRouterDeviceValidation(t *testing.T) {
 		t.Error("gateway added a Network_Port to a device that has one")
 	}
 }
+
+// A request to a network with no route fails when the router rejects it,
+// not at the timeout.
+func TestGatewayRequestToUnknownNetworkFailsFast(t *testing.T) {
+	f := newFixture(t)
+	rd, err := f.gw.SetRouterDevice(newDevice(100, "Router"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.gw.Start()
+
+	for name, sh := range map[string]interface {
+		ReadProperty(context.Context, *bacnet.BACnetAddress, uint16, uint32, bacnet.PropertyIdentifier, *uint) (any, error)
+	}{
+		"client behind the router": f.client,
+		"router device":            rd.Services(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			start := time.Now()
+			dest := &bacnet.BACnetAddress{Network: 777, Mac: &bacnet.AbstractMAC{0x01}}
+			_, err := sh.ReadProperty(ctx, dest, uint16(bacnet.BacnetDevice), 1, bacnet.ObjectName, nil)
+			if err == nil {
+				t.Fatal("read from a network with no route succeeded")
+			}
+			if d := time.Since(start); d > time.Second {
+				t.Errorf("failed after %v, want the router's reject well before the timeout", d)
+			}
+		})
+	}
+}

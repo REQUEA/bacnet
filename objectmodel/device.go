@@ -1,6 +1,7 @@
 package objectmodel
 
 import (
+	"fmt"
 	"slices"
 	"sync"
 
@@ -13,6 +14,9 @@ type Device struct {
 	deviceObject *DeviceObject
 	objects      []Object
 	revision     revisionState
+	// namesMu serializes the checks and changes of object names, so that
+	// two objects cannot take the same name at the same time.
+	namesMu sync.Mutex
 }
 
 func NewDevice(deviceObject *DeviceObject) *Device {
@@ -39,6 +43,54 @@ func (d *Device) addObject(obj Object) {
 		d.deviceObject.appendToObjectList(id)
 		d.deviceObject.markObjectTypeSupported(bacnet.ObjectType(id.ObjType()))
 	}
+}
+
+// ErrDuplicateName is the error returned when an object would get the name
+// of another object of the same device. Object names are unique within a
+// device (ASHRAE 135, 12.1.1.2). Clients writing such a name get
+// PropertyError/DuplicateName.
+var ErrDuplicateName = NewAccessError(bacnet.PropertyError, bacnet.DuplicateName, nil)
+
+// nameTaken reports whether an object of the device other than except,
+// device object included, is named name. d.namesMu must be held.
+func (d *Device) nameTaken(name string, except *ObjectBase) bool {
+	if d.deviceObject.ObjectBase != except && nameOf(d.deviceObject.GetProperty(bacnet.ObjectName)) == name {
+		return true
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for _, obj := range d.objects {
+		if obj.base() != except && nameOf(obj.GetProperty(bacnet.ObjectName)) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// renaming calls set, which gives obj the name name, unless another object
+// of the device has it. A nil device (an object not in a device yet) accepts
+// any name.
+func (d *Device) renaming(obj *ObjectBase, name string, set func() error) error {
+	if d == nil {
+		return set()
+	}
+	d.namesMu.Lock()
+	defer d.namesMu.Unlock()
+	if d.nameTaken(name, obj) {
+		return fmt.Errorf("object name %q: %w", name, ErrDuplicateName)
+	}
+	return set()
+}
+
+// addNamedObject adds obj like addObject, unless its name is taken.
+func (d *Device) addNamedObject(obj Object) error {
+	d.namesMu.Lock()
+	defer d.namesMu.Unlock()
+	if name := nameOf(obj.GetProperty(bacnet.ObjectName)); d.nameTaken(name, obj.base()) {
+		return fmt.Errorf("object name %q: %w", name, ErrDuplicateName)
+	}
+	d.addObject(obj)
+	return nil
 }
 
 // removeObject removes obj from this device and from Object_List.

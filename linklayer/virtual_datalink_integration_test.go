@@ -12,8 +12,8 @@ import (
 
 type apduRecorder chan *networklayer.NPDUIndication
 
-func (r apduRecorder) HandleNUnitDataIndication(i *networklayer.NPDUIndication)   { r <- i }
-func (r apduRecorder) HandleNUnitReportIndication(_ *networklayer.NPDUIndication) {}
+func (r apduRecorder) HandleNUnitDataIndication(i *networklayer.NPDUIndication)      { r <- i }
+func (r apduRecorder) HandleNUnitReportIndication(_ *networklayer.NReportIndication) {}
 
 func waitIndication(t *testing.T, r apduRecorder, d time.Duration) *networklayer.NPDUIndication {
 	t.Helper()

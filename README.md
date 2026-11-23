@@ -106,6 +106,10 @@ vd.Services().CheckAndNotifyCOV(ai, bacnet.PresentValue)
   removing other ports directly on the router, call `rd.UpdateNetworkPorts()`.
 - The router and the virtual devices answer What-Is-Network-Number with
   Network-Number-Is.
+- When a router rejects a request with Reject-Message-To-Network (no route,
+  router busy, ...), the requests waiting for an answer from that network
+  fail at once with `applicationlayer.ResponseNetworkReject` instead of
+  waiting for their timeout.
 - A device's Database_Revision increases when objects are added or removed,
   or renamed, once the device is in service. Save it with
   `Device.SetDatabaseRevisionHandler` (see the

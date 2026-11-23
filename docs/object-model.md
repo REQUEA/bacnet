@@ -113,6 +113,11 @@ Network Port properties are read-only: the network configuration cannot be
 changed through BACnet. The `gateway` package creates them for virtual devices
 and for the router device.
 
+Object names are unique within a device, the device object included.
+`AddObject` refuses an object whose name is taken, and renaming an object to
+a taken name fails with `objectmodel.ErrDuplicateName`; a client gets
+PropertyError/DuplicateName. Objects not yet in a device can be named freely.
+
 Adding an object to a device also marks its type in the device's
 Protocol_Object_Types_Supported, so the types listed always cover the objects
 present. `ObjectDatabase.RemoveObject(type, instance)` removes an object from

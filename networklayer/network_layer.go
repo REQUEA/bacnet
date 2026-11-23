@@ -92,9 +92,20 @@ type NPDUIndication struct {
 	Apdu          []byte
 }
 
+// NReportIndication is the N-REPORT.indication: the network layer reports to
+// the application that messages for Network were rejected, with
+// Reject-Message-To-Network.
+type NReportIndication struct {
+	// Source is the station that sent the reject, or nil when the rejecting
+	// router is this one.
+	Source  *bacnet.BACnetAddress
+	Reason  RejectReason
+	Network bacnet.NetworkNumber
+}
+
 type APDUHandler interface {
 	HandleNUnitDataIndication(*NPDUIndication)
-	HandleNUnitReportIndication(*NPDUIndication)
+	HandleNUnitReportIndication(*NReportIndication)
 }
 
 type NetworkEntity interface {
@@ -296,6 +307,15 @@ func NewNetworkNumberIsNPDU(n bacnet.NetworkNumber, configured bool) *NPDU {
 	}
 	result.data = []byte{byte(n >> 8), byte(n & 0xff), flag}
 	return result
+}
+
+// parseRejectMessageToNetwork returns the reason and the network of a
+// Reject-Message-To-Network.
+func parseRejectMessageToNetwork(npdu *NPDU) (RejectReason, bacnet.NetworkNumber, error) {
+	if len(npdu.data) < 3 {
+		return 0, 0, fmt.Errorf("malformed Reject-Message-To-Network: % x", npdu.data)
+	}
+	return RejectReason(npdu.data[0]), bacnet.NetworkNumber(binary.BigEndian.Uint16(npdu.data[1:3])), nil
 }
 
 // parseNetworkNumberIs returns the network number and the configured flag of

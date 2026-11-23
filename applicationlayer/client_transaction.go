@@ -175,6 +175,23 @@ func (e *clientRequestTimerEvent) Exec() {
 	tr.applicationEntity.removeClientTransaction(tr.ID)
 }
 
+// clientNetworkRejectEvent ends a transaction whose request a router rejected.
+type clientNetworkRejectEvent struct {
+	transaction *ClientTransaction
+	report      *networklayer.NReportIndication
+}
+
+func (e *clientNetworkRejectEvent) Exec() {
+	tr := e.transaction
+	if tr.future == nil {
+		return // already answered
+	}
+	tr.RequestTimer.Stop()
+	tr.SegmentTimer.Stop()
+	tr.resolveFuture(&ConfServResponse{Type: ResponseNetworkReject, NetworkReject: e.report})
+	tr.applicationEntity.removeClientTransaction(tr.ID)
+}
+
 type clientSegmentTimerEvent struct {
 	transaction *ClientTransaction
 }

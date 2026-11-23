@@ -24,6 +24,7 @@ type Object interface {
 	// Returns nil if the object does not support COV.
 	COVProperties() []bacnet.PropertyIdentifier
 	setOwner(*Device)
+	base() *ObjectBase
 }
 
 // PresentValueSetter is implemented by BACnet objects that expose a writable

@@ -50,11 +50,15 @@ const (
 	ResponseConfirm = 0
 	ResponseReject  = 1
 	ResponseAbort   = 2
+	// ResponseNetworkReject: a router rejected the request with
+	// Reject-Message-To-Network; NetworkReject tells why.
+	ResponseNetworkReject = 3
 )
 
 type ConfServResponse struct {
-	Type       ConfServResponseType
-	Indication *APDUIndication
+	Type          ConfServResponseType
+	Indication    *APDUIndication
+	NetworkReject *networklayer.NReportIndication
 }
 
 type ConfServFuture struct {
@@ -401,8 +405,23 @@ func (ae *ApplicationEntity) HandleNUnitDataIndication(indication *networklayer.
 	}
 }
 
-func (ae *ApplicationEntity) HandleNUnitReportIndication(_ *networklayer.NPDUIndication) {
-	// TODO: write implementation
+// HandleNUnitReportIndication handles a Reject-Message-To-Network reported by
+// the network layer: the confirmed requests waiting for an answer from a
+// device on the rejected network fail now, with ResponseNetworkReject, rather
+// than at their timeout. The reject does not tell which request it is about,
+// so all the requests to that network fail.
+func (ae *ApplicationEntity) HandleNUnitReportIndication(ind *networklayer.NReportIndication) {
+	ae.clientTransactionsMutex.Lock()
+	var rejected []*ClientTransaction
+	for _, t := range ae.ClientTransactions {
+		if t != nil && t.ID.Address != nil && t.ID.Address.Network == ind.Network {
+			rejected = append(rejected, t)
+		}
+	}
+	ae.clientTransactionsMutex.Unlock()
+	for _, t := range rejected {
+		t.PushEvent(&clientNetworkRejectEvent{transaction: t, report: ind})
+	}
 }
 
 // nextClientInvokeID returns the next invoke ID for a client request. It is

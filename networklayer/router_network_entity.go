@@ -436,6 +436,14 @@ func (e *RouterNetworkEntity) handleNetworkLayerMessage(source *Port, sadr bacne
 		logger.Trace(npdu.NetworkMessageType, " is not supported")
 	case RejectMessageToNetwork:
 		e.handleReject(source, sadr, npdu)
+		// Addressed to this router: a reply to a request of its own device.
+		if reason, dnet, err := parseRejectMessageToNetwork(npdu); err == nil {
+			srcAddr := &bacnet.BACnetAddress{Network: source.Dnet, Mac: sadr}
+			if npdu.IsSourcePresent() {
+				srcAddr = npdu.Source
+			}
+			e.report(&NReportIndication{Source: srcAddr, Reason: reason, Network: dnet})
+		}
 	case RouterBusyToNewtork:
 		return e.handleRouterBusy(source, sadr, npdu, true)
 	case RouterAvailableToNetwork:
@@ -724,8 +732,14 @@ func (e *RouterNetworkEntity) rejectNoRoute(npdu *NPDU) {
 // through the port and previous hop it arrived from. NPDUs the router
 // originated itself, and rejects, are dropped without a reply.
 func (e *RouterNetworkEntity) reject(npdu *NPDU, reason RejectReason, dnet bacnet.NetworkNumber) {
-	if npdu.arrivalPort == nil || !npdu.IsSourcePresent() {
-		logger.Error("dropping locally originated NPDU for network ", dnet, ": reject reason ", reason)
+	if npdu.arrivalPort == nil {
+		// Sent by this router's own device: tell it directly.
+		logger.Trace("dropping locally originated NPDU for network ", dnet, ": reject reason ", reason)
+		e.report(&NReportIndication{Reason: reason, Network: dnet})
+		return
+	}
+	if !npdu.IsSourcePresent() {
+		logger.Error("dropping NPDU for network ", dnet, " without source: reject reason ", reason)
 		return
 	}
 	if npdu.IsNetworkMessage() && npdu.NetworkMessageType == RejectMessageToNetwork {
@@ -751,6 +765,14 @@ func (e *RouterNetworkEntity) reject(npdu *NPDU, reason RejectReason, dnet bacne
 	}
 }
 
+// report passes an N-REPORT.indication to the router's own application
+// entity, if it has one.
+func (e *RouterNetworkEntity) report(ind *NReportIndication) {
+	if e.apduHandler != nil {
+		e.apduHandler.HandleNUnitReportIndication(ind)
+	}
+}
+
 // handleReject handles a Reject-Message-To-Network received from sadr on
 // port, whether addressed to this router or relayed by it. When the sender is
 // the next hop of the route to the rejected network:
@@ -760,12 +782,11 @@ func (e *RouterNetworkEntity) reject(npdu *NPDU, reason RejectReason, dnet bacne
 //
 // Other reasons do not change the routing table.
 func (e *RouterNetworkEntity) handleReject(port *Port, sadr bacnet.MAC, npdu *NPDU) {
-	if len(npdu.data) < 3 {
-		logger.Error("malformed Reject-Message-To-Network: ", npdu.data)
+	reason, dnet, err := parseRejectMessageToNetwork(npdu)
+	if err != nil {
+		logger.Error(err)
 		return
 	}
-	reason := RejectReason(npdu.data[0])
-	dnet := bacnet.NetworkNumber(binary.BigEndian.Uint16(npdu.data[1:3]))
 	logger.Trace("Reject-Message-To-Network for network ", dnet, ", reason ", reason)
 	switch reason {
 	case RejectReasonNoRoute:

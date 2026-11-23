@@ -64,7 +64,10 @@ func (db *ObjectDatabase) AddObject(device *Device, obj Object) error {
 		db.mu.Unlock()
 		return fmt.Errorf("object %d:%d already registered in database", id.ObjType(), id.Instance())
 	}
-	device.addObject(obj)
+	if err := device.addNamedObject(obj); err != nil {
+		db.mu.Unlock()
+		return err
+	}
 	db.objectsByKey[key] = obj
 	db.mu.Unlock()
 	device.databaseChanged()
