@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"sync"
+	"time"
 
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/linklayer"
@@ -129,11 +130,10 @@ func (e *CommonNetworkEntity) updateRoutingTable(net bacnet.NetworkNumber, nextH
 	e.routingMu.Lock()
 	defer e.routingMu.Unlock()
 	entry, ok := e.routingTable[net]
-	if !ok {
+	if !ok || !entry.via(port, nextHop) {
+		// New route, or a different router: a busy mark on the old route
+		// does not apply to it.
 		entry = RoutingTableEntry{NextHop: nextHop, Port: port}
-	} else {
-		entry.NextHop = nextHop
-		entry.Port = port
 	}
 	e.routingTable[net] = entry
 }
@@ -163,6 +163,29 @@ type RoutingTableEntry struct {
 	// put this information in the port structure
 	NextHop bacnet.MAC
 	Port    *Port
+	// BusyUntil is set when the next hop reports that it is congested
+	// (Router-Busy-To-Network, or Reject-Message-To-Network with reason 2).
+	// The route is unavailable until then, or until the next hop sends
+	// Router-Available-To-Network.
+	BusyUntil time.Time
+}
+
+// Busy reports whether the route is marked busy at time now.
+func (r RoutingTableEntry) Busy(now time.Time) bool {
+	return now.Before(r.BusyUntil)
+}
+
+// via reports whether the route goes through the station nextHop on port.
+// A route without a next hop (set by Initialize-Routing-Table) matches any
+// station on its port.
+func (r RoutingTableEntry) via(port *Port, nextHop bacnet.MAC) bool {
+	if r.Port != port {
+		return false
+	}
+	if r.NextHop == nil || len(r.NextHop.GetBytes()) == 0 {
+		return true
+	}
+	return nextHop != nil && bytes.Equal(r.NextHop.GetBytes(), nextHop.GetBytes())
 }
 
 type Version byte
@@ -217,6 +240,11 @@ type NPDU struct {
 	VendorID           uint16
 
 	data []byte
+
+	// Where a received NPDU came from, for the router: the port and the MAC
+	// of the previous hop. Not encoded; nil for locally originated NPDUs.
+	arrivalPort *Port
+	arrivalMAC  bacnet.MAC
 }
 
 func NewNPDU() *NPDU {
@@ -229,6 +257,26 @@ func NewNPDU() *NPDU {
 func NewWhoIsRouterToNetworkNPDU(net bacnet.NetworkNumber) *NPDU {
 	result := NewNPDU().SetNetworkMessageType(WhoIsRouterToNetwork)
 	result.data = []byte{byte(net >> 8), byte(net & 0xff)}
+	return result
+}
+
+// RejectReason is the reason carried by Reject-Message-To-Network (ASHRAE 135, 6.4.4).
+type RejectReason uint8
+
+const (
+	RejectReasonOther              RejectReason = 0
+	RejectReasonNoRoute            RejectReason = 1 // no route to DNET, even after Who-Is-Router-To-Network
+	RejectReasonRouterBusy         RejectReason = 2
+	RejectReasonUnknownMessageType RejectReason = 3
+	RejectReasonMessageTooLong     RejectReason = 4
+	RejectReasonSecurityError      RejectReason = 5
+	RejectReasonAddressingError    RejectReason = 6
+)
+
+// NewRejectMessageToNetworkNPDU builds a Reject-Message-To-Network for dnet.
+func NewRejectMessageToNetworkNPDU(reason RejectReason, dnet bacnet.NetworkNumber) *NPDU {
+	result := NewNPDU().SetNetworkMessageType(RejectMessageToNetwork)
+	result.data = []byte{byte(reason), byte(dnet >> 8), byte(dnet & 0xff)}
 	return result
 }
 
@@ -487,7 +535,7 @@ func (npdu *NPDU) UnmarshalBinary(data []byte) error {
 		if err != nil {
 			return fmt.Errorf("read NPDU NetworkMessageType: %w", err)
 		}
-		if npdu.NetworkMessageType > 0x80 {
+		if npdu.NetworkMessageType >= 0x80 {
 			err := binary.Read(buf, binary.BigEndian, &npdu.VendorID)
 			if err != nil {
 				return fmt.Errorf("read NPDU VendorID: %w", err)
