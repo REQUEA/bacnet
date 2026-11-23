@@ -189,9 +189,12 @@ func main() {
 	log.Infof("gateway started — SC net=1 hub=%s, IP net=2 %s:%d", scHubURL, *ip, *port)
 
 	// --- Wire up the router ---
-	router := networklayer.NewRouterNetworkEntity().
-		AddPort(nlPort1).
-		AddPort(nlPort2)
+	router := networklayer.NewRouterNetworkEntity()
+	for _, p := range []*networklayer.Port{nlPort1, nlPort2} {
+		if err := router.AddPort(p); err != nil {
+			log.Fatal("could not add router port: ", err)
+		}
+	}
 
 	scPort.SetNPDUHandler(nlPort1)
 	nlPort1.SetNetworkEntity(router)

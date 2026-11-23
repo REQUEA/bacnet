@@ -53,9 +53,12 @@ func main() {
 	datalink1.AddPort(ipPort2)
 	nlPort2 := networklayer.NewPort(2, 20, ipPort2)
 
-	router := networklayer.NewRouterNetworkEntity().
-		AddPort(nlPort1).
-		AddPort(nlPort2)
+	router := networklayer.NewRouterNetworkEntity()
+	for _, p := range []*networklayer.Port{nlPort1, nlPort2} {
+		if err := router.AddPort(p); err != nil {
+			log.Fatal("could not add router port: ", err)
+		}
+	}
 
 	// Wire the NPDU handler so the datalink can deliver to the network layer.
 	ipPort1.SetNPDUHandler(nlPort1)

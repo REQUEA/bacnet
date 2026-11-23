@@ -97,7 +97,9 @@ func TestVirtualNetworkBehindRouter(t *testing.T) {
 		p := networklayer.NewPort(i+1, cfg.dnet, vp)
 		p.SetNetworkEntity(router)
 		vp.SetNPDUHandler(p)
-		router.AddPort(p)
+		if err := router.AddPort(p); err != nil {
+			t.Fatal(err)
+		}
 		vp.Start()
 	}
 	router.SetAPDUHandler(make(apduRecorder, 64))

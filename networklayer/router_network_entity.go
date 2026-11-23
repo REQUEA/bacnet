@@ -14,10 +14,22 @@ import (
 
 type RouterNetworkEntity struct {
 	CommonNetworkEntity
+	// portsMu guards ports and started. Ports can be added and removed while
+	// the router runs (e.g. Annex H virtual networks), so readers iterate over
+	// a snapshot from portsSnapshot.
+	portsMu     sync.RWMutex
 	ports       []*Port
+	started     bool
 	scheduler   Scheduler[*NPDU]
 	routingCond sync.Cond
 }
+
+var (
+	ErrInvalidPortID   = errors.New("port ID must not be 0")
+	ErrDuplicatePortID = errors.New("port ID already in use")
+	ErrDuplicateDNET   = errors.New("network number already directly connected")
+	ErrUnknownPort     = errors.New("no such port")
+)
 
 func NewRouterNetworkEntity() *RouterNetworkEntity {
 	result := RouterNetworkEntity{
@@ -45,14 +57,14 @@ func (e *RouterNetworkEntity) NUnitDataRequest(
 		npdu.data = payload
 		if len(dadr.Mac.GetBytes()) == 0 {
 			// local broadcast — send on all ports
-			for _, p := range e.ports {
+			for _, p := range e.portsSnapshot() {
 				if err := p.Broadcast(npdu); err != nil {
 					logger.Error("local broadcast on port ", p.ID, " failed: ", err)
 				}
 			}
 		} else {
 			// local unicast — send on all ports; datalink discards if unreachable
-			for _, p := range e.ports {
+			for _, p := range e.portsSnapshot() {
 				if err := p.ToDataLink(npdu, dadr.Mac.GetBytes()); err != nil {
 					logger.Error("local unicast on port ", p.ID, " failed: ", err)
 				}
@@ -86,14 +98,107 @@ func (e *RouterNetworkEntity) NUnitDataRequest(
 	return nil
 }
 
-func (e *RouterNetworkEntity) AddPort(p *Port) *RouterNetworkEntity {
-	// TODO: add check for existing port with the same DNET
+// AddPort connects the router to a network. Port IDs and network numbers must
+// be unique. A port added after Start is announced right away: the new network
+// is advertised on the other ports, and the networks reachable through the
+// other ports are advertised on the new one.
+func (e *RouterNetworkEntity) AddPort(p *Port) error {
+	if p.ID == 0 {
+		return ErrInvalidPortID
+	}
+	e.portsMu.Lock()
+	for _, existing := range e.ports {
+		if existing.ID == p.ID {
+			e.portsMu.Unlock()
+			return fmt.Errorf("%w: %d", ErrDuplicatePortID, p.ID)
+		}
+		if existing.Dnet == p.Dnet {
+			e.portsMu.Unlock()
+			return fmt.Errorf("%w: %d", ErrDuplicateDNET, p.Dnet)
+		}
+	}
 	e.ports = append(e.ports, p)
-	return e
+	started := e.started
+	e.portsMu.Unlock()
+
+	// A learned route to this network is superseded by the direct connection.
+	e.deleteRoute(p.Dnet)
+
+	if started {
+		for _, other := range e.portsSnapshot() {
+			if other == p {
+				continue
+			}
+			if err := e.sendIAmRouterToNetwork(other, p.Dnet); err != nil {
+				logger.Error("I-Am-Router-To-Network for new network ", p.Dnet, " on port ", other.ID, " failed: ", err)
+			}
+		}
+		if dnets := e.reachableNetworks(p); len(dnets) > 0 {
+			if err := e.sendIAmRouterToNetwork(p, dnets...); err != nil {
+				logger.Error("I-Am-Router-To-Network on new port ", p.ID, " failed: ", err)
+			}
+		}
+	}
+	return nil
+}
+
+// RemovePort disconnects the router from the network on port id, and drops
+// the routes learned through it. Stopping the underlying datalink is the
+// caller's responsibility.
+func (e *RouterNetworkEntity) RemovePort(id int) error {
+	e.portsMu.Lock()
+	var removed *Port
+	for i, p := range e.ports {
+		if p.ID == id {
+			removed = p
+			e.ports = append(e.ports[:i:i], e.ports[i+1:]...)
+			break
+		}
+	}
+	e.portsMu.Unlock()
+	if removed == nil {
+		return fmt.Errorf("%w: %d", ErrUnknownPort, id)
+	}
+	e.routingMu.Lock()
+	for dnet, entry := range e.routingTable {
+		if entry.Port == removed {
+			delete(e.routingTable, dnet)
+		}
+	}
+	e.routingMu.Unlock()
+	return nil
+}
+
+// Ports returns a snapshot of the router's ports.
+func (e *RouterNetworkEntity) Ports() []*Port {
+	return e.portsSnapshot()
+}
+
+func (e *RouterNetworkEntity) portsSnapshot() []*Port {
+	e.portsMu.RLock()
+	defer e.portsMu.RUnlock()
+	return append([]*Port(nil), e.ports...)
+}
+
+// reachableNetworks lists the networks reachable through ports other than
+// except: the directly connected ones and those in the routing table.
+func (e *RouterNetworkEntity) reachableNetworks(except *Port) []bacnet.NetworkNumber {
+	var dnets []bacnet.NetworkNumber
+	for _, p := range e.portsSnapshot() {
+		if p != except {
+			dnets = append(dnets, p.Dnet)
+		}
+	}
+	for dnet, entry := range e.routesSnapshot() {
+		if entry.Port != except {
+			dnets = append(dnets, dnet)
+		}
+	}
+	return dnets
 }
 
 func (e *RouterNetworkEntity) GetMaxPDULength(dnet bacnet.NetworkNumber) uint {
-	for _, p := range e.ports {
+	for _, p := range e.portsSnapshot() {
 		if p.Dnet == dnet {
 			return p.datalinkPort.MaxPDULength()
 		}
@@ -109,19 +214,23 @@ func (e *RouterNetworkEntity) NReleaseRequest(_ *bacnet.BACnetAddress) error {
 	return nil
 }
 
+// Start launches the routing goroutine and announces the router. Calling it
+// more than once has no effect.
 func (e *RouterNetworkEntity) Start() {
+	e.portsMu.Lock()
+	if e.started {
+		e.portsMu.Unlock()
+		return
+	}
+	e.started = true
+	e.portsMu.Unlock()
+
 	go e.route()
 	// Per BACnet §6.4.1 a router shall broadcast I-Am-Router-To-Network on each
-	// port at power-up, advertising all other directly-connected networks.
-	for _, p := range e.ports {
-		var others []bacnet.NetworkNumber
-		for _, other := range e.ports {
-			if other.Dnet != p.Dnet {
-				others = append(others, other.Dnet)
-			}
-		}
-		if len(others) > 0 {
-			if err := e.sendIAmRouterToNetwork(p, others...); err != nil {
+	// port at power-up, advertising the networks reachable through the others.
+	for _, p := range e.portsSnapshot() {
+		if dnets := e.reachableNetworks(p); len(dnets) > 0 {
+			if err := e.sendIAmRouterToNetwork(p, dnets...); err != nil {
 				logger.Error("startup I-Am-Router-To-Network on port ", p.ID, " failed: ", err)
 			}
 		}
@@ -160,7 +269,7 @@ routeloop:
 				} else {
 					logger.Trace("broadcasting on all ports (local origin)")
 				}
-				for _, p := range e.ports {
+				for _, p := range e.portsSnapshot() {
 					if !hasSource || p.Dnet != sourceNet {
 						logger.Trace("passing npdu to port ", p.Dnet)
 						err := p.Broadcast(npdu)
@@ -173,7 +282,7 @@ routeloop:
 		} else {
 			logger.Trace("npdu for network ", npdu.Destination.Network)
 			dnet := npdu.Destination.Network
-			for _, p := range e.ports {
+			for _, p := range e.portsSnapshot() {
 				if p.Dnet == dnet {
 					logger.Trace("routing to directly connected network ", npdu.Destination.Network)
 					dstMac := npdu.Destination.Mac
@@ -198,7 +307,7 @@ routeloop:
 			} else {
 				logger.Trace("no route for DNET ", npdu.Destination.Network)
 				newNpdu := NewWhoIsRouterToNetworkNPDU(dnet)
-				for _, p := range e.ports {
+				for _, p := range e.portsSnapshot() {
 					err := p.Broadcast(newNpdu)
 					if err != nil {
 						logger.Error("error sending to datalink: ", err)
@@ -368,64 +477,59 @@ func (e *RouterNetworkEntity) handleWhoIsRouterToNetwork(source *Port, sadr bacn
 		// a DNET was passed
 		dnet := bacnet.NetworkNumber(((uint16(npdu.data[0]) << 8) & 0xff00) | (uint16(npdu.data[1]) & 0xff))
 		logger.Trace("got query for DNET ", dnet)
+		// Per §6.6.3.2 only answer for networks reachable through a port
+		// other than the one the request arrived on.
 		logger.Trace("checking directly connected networks")
-		for _, p := range e.ports {
+		for _, p := range e.portsSnapshot() {
 			if p.Dnet == dnet {
+				if p == source {
+					logger.Trace("DNET ", dnet, " is the requester's own network, not answering")
+					return nil
+				}
 				logger.Trace("DNET ", dnet, " is directly connected. Replying to source")
 				return e.sendIAmRouterToNetwork(source, dnet)
 			}
 		}
 		logger.Trace("checking routing table")
-		_, ok := e.lookupRoute(dnet)
-		if ok {
+		if entry, ok := e.lookupRoute(dnet); ok {
+			if entry.Port == source {
+				logger.Trace("DNET ", dnet, " is reached through the requester's port, not answering")
+				return nil
+			}
 			logger.Trace("DNET ", dnet, " found in routing table. Replying to source")
 			// TODO: check for availability of the link
-			// send an I-Am-Router-To-Network using broadcast MAC on the source
-			// Port
 			return e.sendIAmRouterToNetwork(source, dnet)
 		}
-		logger.Trace("DNET not in routing table. Sending a Who-Is-Router-To-Network")
-		// generate a Who-Is-Router-To-Network with DNET
-		// if SNET and SADR are not present, add them to the NPDU
-		// send it to all the ports except source
-		newNpdu := NewNPDU().SetNetworkMessageType(WhoIsRouterToNetwork)
-		if !npdu.IsSourcePresent() {
-			newNpdu.Source.Network = source.Dnet
-			newNpdu.Source.Mac = sadr
+		logger.Trace("DNET not in routing table. Forwarding Who-Is-Router-To-Network")
+		// Forward the query on all the other ports, adding SNET/SADR of the
+		// requester if they are not already present.
+		newNpdu := NewWhoIsRouterToNetworkNPDU(dnet)
+		if npdu.IsSourcePresent() {
+			newNpdu.SetSource(npdu.Source)
+		} else {
+			newNpdu.SetSource(&bacnet.BACnetAddress{Network: source.Dnet, Mac: sadr})
 		}
-		data := &bytes.Buffer{}
-		_ = binary.Write(data, binary.BigEndian, dnet)
-		npdu.data = data.Bytes()
-		var err error
-		for _, p := range e.ports {
-			if p.Dnet != source.Dnet {
-				err = p.Broadcast(npdu)
-				if err != nil {
-					// log error
-					logger.Error("transmitting Who-Is-Router-To-Network on port ", p.ID, " failed")
-				}
+		var errs []error
+		for _, p := range e.portsSnapshot() {
+			if p == source {
+				continue
+			}
+			if err := p.Broadcast(newNpdu); err != nil {
+				logger.Error("transmitting Who-Is-Router-To-Network on port ", p.ID, " failed: ", err)
+				errs = append(errs, err)
 			}
 		}
-		if err != nil {
-			return fmt.Errorf("an error occurred when broadcasting Who-Is-Router-To-Network %d", dnet)
+		if err := errors.Join(errs...); err != nil {
+			return fmt.Errorf("forwarding Who-Is-Router-To-Network %d: %w", dnet, err)
 		}
 		return nil
 	} else if len(npdu.data) == 0 {
 		logger.Trace(("handle Who-Is-Router-To-Network: empty payload. Building full list"))
-		// build the list of all the networks not reachable via source
-		// and send an I-Am-Router-To-Network message using broadcast MAC
-		// on the source Port
-		dnets := make([]bacnet.NetworkNumber, 0)
-		for dnet, entry := range e.routesSnapshot() {
-			if entry.Port.Dnet != source.Dnet {
-				dnets = append(dnets, dnet)
-			}
-		}
-		// Also add the directly connected networks
-		for _, p := range e.ports {
-			if p.Dnet != source.Dnet {
-				dnets = append(dnets, p.Dnet)
-			}
+		// list all the networks not reachable via source and send an
+		// I-Am-Router-To-Network using broadcast MAC on the source port
+		dnets := e.reachableNetworks(source)
+		if len(dnets) == 0 {
+			return nil
 		}
 		return e.sendIAmRouterToNetwork(source, dnets...)
 	}
@@ -453,7 +557,7 @@ func (e *RouterNetworkEntity) handleIAmRouterToNetwork(source *Port, sadr bacnet
 		dnets = append(dnets, net)
 	}
 	var err error
-	for _, p := range e.ports {
+	for _, p := range e.portsSnapshot() {
 		if p.Dnet != source.Dnet {
 			err = e.sendIAmRouterToNetwork(p, dnets...)
 			if err != nil { //nolint:staticcheck // TODO: log error
@@ -480,7 +584,7 @@ func (e *RouterNetworkEntity) handleInitializeRoutingTable(source *Port, sadr ba
 	}
 	for i := 0; i < int(numberOfPorts); i++ {
 		var dnet bacnet.NetworkNumber
-		err := binary.Read(data, binary.BigEndian, dnet)
+		err := binary.Read(data, binary.BigEndian, &dnet)
 		if err != nil {
 			return fmt.Errorf("malformed Initialize-Routing-Table payload: %w", err)
 		}
@@ -558,7 +662,7 @@ func (e *RouterNetworkEntity) prepareInitializeRoutingTableContent() []byte {
 }
 
 func (e *RouterNetworkEntity) getPort(id int) *Port {
-	for _, p := range e.ports {
+	for _, p := range e.portsSnapshot() {
 		if p.ID == id {
 			return p
 		}
