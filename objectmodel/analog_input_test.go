@@ -123,7 +123,7 @@ func TestAnalogInputObject_SetStatusFlag(t *testing.T) {
 	ai := NewAnalogInputObject(1, "Temp", bacnet.NoUnits)
 	ai.SetStatusFlag(bacnet.StatusFlagFault, true)
 
-	bs := ai.properties[bacnet.StatusFlags].GetValue().(*encoding.BitString)
+	bs := ai.GetProperty(bacnet.StatusFlags).GetValue().(*encoding.BitString)
 	if !bs.GetBit(uint(bacnet.StatusFlagFault)) {
 		t.Error("expected StatusFlagFault to be set")
 	}

@@ -1,7 +1,8 @@
 // Command virtual_gateway runs a BACnet/IP router with a virtual network
 // behind it (ASHRAE 135 Annex H). The virtual network holds simulated
 // devices, each with an Analog Input whose value changes over time and is
-// published with COV notifications.
+// published with COV notifications, and a writable Analog Value setpoint whose
+// Present_Value is read from and written to the simulated field device.
 //
 // On the BACnet/IP side the devices appear as ordinary BACnet devices on
 // network -vnet, reached through this router.
@@ -14,6 +15,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -42,6 +44,30 @@ type simulatedDevice struct {
 	phase float64
 }
 
+// fieldSetpoint stands for a value held by the field device. A real gateway
+// would read and write it over the field protocol.
+type fieldSetpoint struct {
+	mu    sync.Mutex
+	value float32
+}
+
+func (f *fieldSetpoint) get() (float32, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.value, nil
+}
+
+func (f *fieldSetpoint) set(v float32) error {
+	if v < 5 || v > 30 {
+		return objectmodel.NewAccessError(bacnet.PropertyError, bacnet.ValueOutOfRange,
+			fmt.Errorf("setpoint %v outside 5..30", v))
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.value = v
+	return nil
+}
+
 func newDevice(instance uint32, name string) *objectmodel.Device {
 	id := bacnet.BACnetObjectIdentifier(uint32(bacnet.BacnetDevice)<<22 | instance)
 	return objectmodel.NewDevice(objectmodel.NewDeviceObject(
@@ -58,6 +84,7 @@ func newDevice(instance uint32, name string) *objectmodel.Device {
 		[]bacnet.BACnetObjectTypesSupported{
 			bacnet.ObjectTypesSupportedDevice,
 			bacnet.ObjectTypesSupportedAnalogInput,
+			bacnet.ObjectTypesSupportedAnalogValue,
 		},
 		1476, bacnet.SegmentationSupportBoth,
 		3000, 3, 0, 16,
@@ -127,6 +154,16 @@ func main() {
 		temp := objectmodel.NewAnalogInputObject(1, "Temperature", bacnet.DegreesCelsius)
 		temp.SetPresentValue(20)
 		if err := vd.AddObject(temp); err != nil {
+			log.Fatalf("add object to device %d: %v", instance, err)
+		}
+		// Setpoint whose Present_Value lives in the field device: every
+		// read calls get, every write calls set.
+		field := &fieldSetpoint{value: 21}
+		sp := objectmodel.NewAnalogValueObject(1, "Setpoint", bacnet.DegreesCelsius)
+		if err := sp.SetProperty(bacnet.PresentValue, objectmodel.NewRealFuncProperty(field.get, field.set)); err != nil {
+			log.Fatalf("setpoint of device %d: %v", instance, err)
+		}
+		if err := vd.AddObject(sp); err != nil {
 			log.Fatalf("add object to device %d: %v", instance, err)
 		}
 		devices = append(devices, &simulatedDevice{vd: vd, temp: temp, phase: float64(i)})

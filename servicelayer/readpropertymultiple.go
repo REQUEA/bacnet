@@ -256,7 +256,8 @@ func marshalOnePropertyResult(
 	} else {
 		valBytes, err = prop.MarshalValue()
 		if err != nil {
-			return append(result, marshalPropertyError(bacnet.PropertyError, bacnet.DatatypeNotSupported)...)
+			return append(result, marshalPropertyError(
+				objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.DatatypeNotSupported))...)
 		}
 	}
 

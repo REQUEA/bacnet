@@ -2,6 +2,8 @@ package objectmodel
 
 import (
 	"fmt"
+	"reflect"
+	"sync"
 
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/internal/encoding"
@@ -12,6 +14,8 @@ const (
 	ProtocolRevision = 30
 )
 
+// Object is a BACnet object. To define an object type outside this package,
+// embed *ObjectBase, which implements it.
 type Object interface {
 	GetOwner() *Device
 	GetProperty(bacnet.PropertyIdentifier) Property
@@ -40,12 +44,19 @@ type Property interface {
 
 // PropertyBase is the generic base for all scalar property types.
 // T must be a pointer to an encoding type that implements encoding.Marshalable.
+//
+// It is safe for concurrent use: application code can update a value while
+// service handlers read or write it. Values are replaced, never modified in
+// place, so a value returned by GetValue is not changed by a later write.
 type PropertyBase[T encoding.Marshalable] struct {
+	mu       sync.RWMutex
 	value    T
 	readOnly bool
 }
 
 func (p *PropertyBase[T]) GetValue() any {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	return p.value
 }
 
@@ -61,11 +72,15 @@ func (p *PropertyBase[T]) SetValue(v any) error {
 	if !ok {
 		return fmt.Errorf("wrong property value type")
 	}
+	p.mu.Lock()
 	p.value = newValue
+	p.mu.Unlock()
 	return nil
 }
 
 func (p *PropertyBase[T]) MarshalValue() ([]byte, error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	return p.value.MarshalPrimitive()
 }
 
@@ -73,8 +88,31 @@ func (p *PropertyBase[T]) UnmarshalValue(data []byte) error {
 	if p.readOnly {
 		return fmt.Errorf("trying to set a read only property")
 	}
-	_, err := p.value.Unmarshal(data)
-	return err
+	// Decode into a new value and swap it in, so that values handed out by
+	// GetValue are never modified.
+	newValue := newEncodingValue[T]()
+	if _, err := newValue.Unmarshal(data); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.value = newValue
+	p.mu.Unlock()
+	return nil
+}
+
+// update replaces the value with f(current value), atomically and regardless
+// of readOnly (read-only means read-only for clients, not for the
+// application). f must return a new value, not modify the one it receives.
+func (p *PropertyBase[T]) update(f func(T) T) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.value = f(p.value)
+}
+
+// newEncodingValue allocates a zero value for T, a pointer to an encoding type.
+func newEncodingValue[T encoding.Marshalable]() T {
+	var zero T
+	return reflect.New(reflect.TypeOf(zero).Elem()).Interface().(T)
 }
 
 // --- Scalar property type aliases ---
@@ -191,6 +229,8 @@ func NewBACnetArrayProperty[T encoding.Marshalable](readOnly bool) *BACnetArrayP
 }
 
 func (p *BACnetArrayProperty[T]) GetAt(position uint) (encoding.Marshalable, error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	if position == 0 {
 		count := &encoding.Unsigned{}
 		count.SetValue(uint64(p.value.Len()))
