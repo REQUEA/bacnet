@@ -231,3 +231,27 @@ func TestNonRouterNetworkNumber(t *testing.T) {
 		}
 	})
 }
+
+type reportRecorder chan *NReportIndication
+
+func (r reportRecorder) HandleNUnitDataIndication(*NPDUIndication)        {}
+func (r reportRecorder) HandleNUnitReportIndication(i *NReportIndication) { r <- i }
+
+func TestNonRouterReportsReject(t *testing.T) {
+	ne, station, _ := newNetworkNumberFixture(t)
+	reports := make(reportRecorder, 4)
+	ne.SetAPDUHandler(reports)
+
+	sendFrom(t, station, NewRejectMessageToNetworkNPDU(RejectReasonRouterBusy, 777))
+	select {
+	case r := <-reports:
+		if r.Reason != RejectReasonRouterBusy || r.Network != 777 {
+			t.Errorf("report: reason %d, network %d", r.Reason, r.Network)
+		}
+		if r.Source == nil || !bytes.Equal(r.Source.Mac.GetBytes(), []byte{0xFE}) {
+			t.Errorf("report source %v, want the router FE", r.Source)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no report for Reject-Message-To-Network")
+	}
+}

@@ -83,27 +83,33 @@ type objectNameProperty struct {
 }
 
 func (p *objectNameProperty) SetValue(v any) error {
-	old := nameOf(p.CharacterStringProperty)
-	if err := p.CharacterStringProperty.SetValue(v); err != nil {
-		return err
+	cs, ok := v.(*encoding.CharacterString)
+	if !ok {
+		return p.CharacterStringProperty.SetValue(v) // reports the error
 	}
-	p.changed(old)
-	return nil
+	return p.rename(cs.Value(), func() error { return p.CharacterStringProperty.SetValue(v) })
 }
 
 func (p *objectNameProperty) UnmarshalValue(data []byte) error {
-	old := nameOf(p.CharacterStringProperty)
-	if err := p.CharacterStringProperty.UnmarshalValue(data); err != nil {
-		return err
+	var cs encoding.CharacterString
+	if _, err := cs.Unmarshal(data); err != nil {
+		return p.CharacterStringProperty.UnmarshalValue(data) // reports the error
 	}
-	p.changed(old)
-	return nil
+	return p.rename(cs.Value(), func() error { return p.CharacterStringProperty.UnmarshalValue(data) })
 }
 
-func (p *objectNameProperty) changed(old string) {
-	if nameOf(p.CharacterStringProperty) != old {
-		p.obj.GetOwner().databaseChanged()
+// rename applies a change of name with set, if no other object of the device
+// has that name, and counts it in Database_Revision.
+func (p *objectNameProperty) rename(name string, set func() error) error {
+	owner := p.obj.GetOwner()
+	old := nameOf(p.CharacterStringProperty)
+	if err := owner.renaming(p.obj, name, set); err != nil {
+		return err
 	}
+	if name != old {
+		owner.databaseChanged()
+	}
+	return nil
 }
 
 // nameOf returns the string value of a property, or "" if it is not a

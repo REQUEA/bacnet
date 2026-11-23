@@ -1,6 +1,7 @@
 package objectmodel_test
 
 import (
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -100,7 +101,7 @@ func TestDatabaseRevisionConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = db.AddObject(dev, objectmodel.NewAnalogValueObject(uint32(i), "v", bacnet.NoUnits))
+			_ = db.AddObject(dev, objectmodel.NewAnalogValueObject(uint32(i), fmt.Sprintf("v%d", i), bacnet.NoUnits))
 		}()
 	}
 	wg.Wait()

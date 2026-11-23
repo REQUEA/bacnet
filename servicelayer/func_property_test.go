@@ -180,3 +180,14 @@ func TestWriteReadOnlyFuncProperty(t *testing.T) {
 	injectAndWait(sh, buildConfirmedServiceAPDU(1, bacnet.ConfirmedServiceChoiceWriteProperty, payload))
 	expectError(t, mock, bacnet.PropertyError, bacnet.WriteAccessDenied)
 }
+
+func TestWriteDuplicateObjectName(t *testing.T) {
+	sh, mock, _ := setupFieldObject(t) // AV,1 "Setpoint"
+	if err := sh.AddObject(sh.Device(), objectmodel.NewAnalogInputObject(1, "Temp", bacnet.DegreesCelsius)); err != nil {
+		t.Fatal(err)
+	}
+	name, _ := encoding.NewCharacterString("Temp").MarshalPrimitive()
+	payload := buildWritePropertyBytes(uint16(bacnet.AnalogValue), 1, uint32(bacnet.ObjectName), name)
+	injectAndWait(sh, buildConfirmedServiceAPDU(1, bacnet.ConfirmedServiceChoiceWriteProperty, payload))
+	expectError(t, mock, bacnet.PropertyError, bacnet.DuplicateName)
+}

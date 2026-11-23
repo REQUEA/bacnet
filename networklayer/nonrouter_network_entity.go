@@ -79,6 +79,8 @@ func (ne *NonRouterNetworkEntity) handleNetworkLayerMessage(sport *Port, sadr ba
 		return ne.port.Broadcast(NewNetworkNumberIsNPDU(n, quality == bacnet.NetworkNumberConfigured))
 	case NetworkNumberIs:
 		return ne.handleNetworkNumberIs(sadr, npdu)
+	case RejectMessageToNetwork:
+		return ne.handleReject(sadr, npdu)
 	default:
 		logger.Trace(npdu.NetworkMessageType, " is not supported")
 	}
@@ -194,6 +196,26 @@ func (ne *NonRouterNetworkEntity) NetworkNumber() (bacnet.NetworkNumber, bacnet.
 	ne.routingMu.RLock()
 	defer ne.routingMu.RUnlock()
 	return ne.networkNumber, ne.networkNumberQuality
+}
+
+// handleReject reports a Reject-Message-To-Network to the application, so
+// that requests waiting for an answer from the rejected network fail now
+// rather than at their timeout.
+func (ne *NonRouterNetworkEntity) handleReject(sadr bacnet.MAC, npdu *NPDU) error {
+	reason, dnet, err := parseRejectMessageToNetwork(npdu)
+	if err != nil {
+		return err
+	}
+	logger.Trace("Reject-Message-To-Network for network ", dnet, ", reason ", reason)
+	if ne.apduHandler == nil {
+		return nil
+	}
+	source := &bacnet.BACnetAddress{Mac: sadr}
+	if npdu.IsSourcePresent() {
+		source = npdu.Source
+	}
+	ne.apduHandler.HandleNUnitReportIndication(&NReportIndication{Source: source, Reason: reason, Network: dnet})
+	return nil
 }
 
 // handleNetworkNumberIs learns the local network number, unless it was

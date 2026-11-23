@@ -1,6 +1,7 @@
 package objectmodel
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 
@@ -68,7 +69,7 @@ func TestDatabaseConcurrentAddObject(t *testing.T) {
 			defer wg.Done()
 			for i := range perWriter {
 				instance := uint32(w*perWriter + i)
-				if err := db.AddObject(dev, NewAnalogValueObject(instance, "AV", bacnet.NoUnits)); err != nil {
+				if err := db.AddObject(dev, NewAnalogValueObject(instance, fmt.Sprintf("AV %d", instance), bacnet.NoUnits)); err != nil {
 					t.Error(err)
 					return
 				}

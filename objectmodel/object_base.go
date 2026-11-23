@@ -55,6 +55,8 @@ func (o *ObjectBase) GetOwner() *Device {
 	return o.owner
 }
 
+func (o *ObjectBase) base() *ObjectBase { return o }
+
 func (o *ObjectBase) setOwner(d *Device) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -87,17 +89,29 @@ func (o *ObjectBase) SetProperty(id bacnet.PropertyIdentifier, p Property) error
 	if p == nil {
 		return fmt.Errorf("property %v: nil property", id)
 	}
-	if id == bacnet.ObjectName {
-		if cs, ok := p.(*CharacterStringProperty); ok {
-			p = &objectNameProperty{cs, o}
-		}
+	if id != bacnet.ObjectName {
+		o.mu.Lock()
+		o.properties[id] = p
+		o.mu.Unlock()
+		return nil
 	}
-	o.mu.Lock()
-	old := o.properties[id]
-	o.properties[id] = p
-	owner := o.owner
-	o.mu.Unlock()
-	if id == bacnet.ObjectName && nameOf(old) != nameOf(p) {
+
+	if cs, ok := p.(*CharacterStringProperty); ok {
+		p = &objectNameProperty{cs, o}
+	}
+	owner := o.GetOwner()
+	var changed bool
+	err := owner.renaming(o, nameOf(p), func() error {
+		o.mu.Lock()
+		changed = nameOf(o.properties[id]) != nameOf(p)
+		o.properties[id] = p
+		o.mu.Unlock()
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if changed {
 		owner.databaseChanged()
 	}
 	return nil
