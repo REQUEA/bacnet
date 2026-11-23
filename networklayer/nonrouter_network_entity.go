@@ -124,7 +124,7 @@ func (ne *NonRouterNetworkEntity) NUnitDataRequest(
 		}
 	default:
 		// transmission to remote network
-		entry, ok := ne.routingTable[dadr.Network]
+		entry, ok := ne.lookupRoute(dadr.Network)
 		if !ok {
 			// TODO: drop or queue the message?
 			npdu := NewWhoIsRouterToNetworkNPDU(dadr.Network)

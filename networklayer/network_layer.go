@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"maps"
+	"sync"
 
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/linklayer"
@@ -97,6 +99,9 @@ type NetworkEntity interface {
 }
 
 type CommonNetworkEntity struct {
+	// routingMu guards routingTable: it is updated from the datalink receive
+	// path and read from NUnitDataRequest callers and the routing goroutine.
+	routingMu    sync.RWMutex
 	routingTable map[bacnet.NetworkNumber]RoutingTableEntry
 	apduHandler  APDUHandler
 }
@@ -121,6 +126,8 @@ func (e *CommonNetworkEntity) updateRoutingTable(net bacnet.NetworkNumber, nextH
 	logger.Trace(
 		"updating routing table with entry [", net, ", ", nextHop, ", ", port.ID, "]",
 	)
+	e.routingMu.Lock()
+	defer e.routingMu.Unlock()
 	entry, ok := e.routingTable[net]
 	if !ok {
 		entry = RoutingTableEntry{NextHop: nextHop, Port: port}
@@ -129,6 +136,26 @@ func (e *CommonNetworkEntity) updateRoutingTable(net bacnet.NetworkNumber, nextH
 		entry.Port = port
 	}
 	e.routingTable[net] = entry
+}
+
+func (e *CommonNetworkEntity) lookupRoute(net bacnet.NetworkNumber) (RoutingTableEntry, bool) {
+	e.routingMu.RLock()
+	defer e.routingMu.RUnlock()
+	entry, ok := e.routingTable[net]
+	return entry, ok
+}
+
+func (e *CommonNetworkEntity) deleteRoute(net bacnet.NetworkNumber) {
+	e.routingMu.Lock()
+	defer e.routingMu.Unlock()
+	delete(e.routingTable, net)
+}
+
+// routesSnapshot returns a copy of the routing table, safe to iterate.
+func (e *CommonNetworkEntity) routesSnapshot() map[bacnet.NetworkNumber]RoutingTableEntry {
+	e.routingMu.RLock()
+	defer e.routingMu.RUnlock()
+	return maps.Clone(e.routingTable)
 }
 
 type RoutingTableEntry struct {
