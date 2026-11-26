@@ -368,22 +368,23 @@ const (
 	EgressActive                     PropertyIdentifier = 0x182
 
 	// Network_Port properties (Addendum 135-2012az).
-	ApduLength           PropertyIdentifier = 399
-	IPAddress            PropertyIdentifier = 400
-	IPDefaultGateway     PropertyIdentifier = 401
-	IPDNSServer          PropertyIdentifier = 406
-	BACnetIPMode         PropertyIdentifier = 408
-	IPSubnetMask         PropertyIdentifier = 411
-	BACnetIPUDPPort      PropertyIdentifier = 412
-	ChangesPending       PropertyIdentifier = 416
-	CommandProp          PropertyIdentifier = 417 // Command; Command is the object type
-	LinkSpeed            PropertyIdentifier = 420
-	MACAddress           PropertyIdentifier = 423
-	NetworkInterfaceName PropertyIdentifier = 424
-	NetworkNumberProp    PropertyIdentifier = 425 // Network_Number; NetworkNumber is the type
-	NetworkNumberQuality PropertyIdentifier = 426
-	NetworkTypeProp      PropertyIdentifier = 427 // Network_Type; NetworkType is the type
-	RoutingTable         PropertyIdentifier = 428
-	ProtocolLevel        PropertyIdentifier = 482
-	ReferencePort        PropertyIdentifier = 483
+	ApduLength             PropertyIdentifier = 399
+	IPAddress              PropertyIdentifier = 400
+	IPDefaultGateway       PropertyIdentifier = 401
+	IPDNSServer            PropertyIdentifier = 406
+	BACnetIPMode           PropertyIdentifier = 408
+	IPSubnetMask           PropertyIdentifier = 411
+	BACnetIPUDPPort        PropertyIdentifier = 412
+	ChangesPending         PropertyIdentifier = 416
+	CommandProp            PropertyIdentifier = 417 // Command; Command is the object type
+	LinkSpeed              PropertyIdentifier = 420
+	MACAddress             PropertyIdentifier = 423
+	NetworkInterfaceName   PropertyIdentifier = 424
+	NetworkNumberProp      PropertyIdentifier = 425 // Network_Number; NetworkNumber is the type
+	NetworkNumberQuality   PropertyIdentifier = 426
+	NetworkTypeProp        PropertyIdentifier = 427 // Network_Type; NetworkType is the type
+	RoutingTable           PropertyIdentifier = 428
+	CurrentCommandPriority PropertyIdentifier = 431
+	ProtocolLevel          PropertyIdentifier = 482
+	ReferencePort          PropertyIdentifier = 483
 )

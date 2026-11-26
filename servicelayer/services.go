@@ -25,6 +25,7 @@ type ServiceHandler struct {
 	covSubscriptions    []*covSubscription
 	covMu               sync.Mutex
 	covNotifyCallback   func(COVNotificationRequest)
+	dm                  deviceManagement
 }
 
 // NewServiceHandler creates a ServiceHandler for the given ObjectDatabase and wires it into the ApplicationEntity.
@@ -35,6 +36,7 @@ func NewServiceHandler(ae *applicationlayer.ApplicationEntity, db *objectmodel.O
 		confirmedServices:   make(map[bacnet.BACnetConfirmedServiceChoice]ConfirmedService),
 		unconfirmedServices: make(map[bacnet.BACnetUnconfirmedServiceChoice]UnconfirmedService),
 	}
+	sh.dm.minute = time.Minute
 	sh.RegisterConfirmedService(bacnet.ConfirmedServiceChoiceReadProperty, &ReadPropertyService{sh})
 	sh.RegisterConfirmedService(bacnet.ConfirmedServiceChoiceWriteProperty, &WritePropertyService{sh})
 	sh.RegisterConfirmedService(bacnet.ConfirmedServiceChoiceReadPropertyMultiple, &ReadPropertyMultipleService{sh})
@@ -42,6 +44,9 @@ func NewServiceHandler(ae *applicationlayer.ApplicationEntity, db *objectmodel.O
 	sh.RegisterConfirmedService(bacnet.ConfirmedServiceChoiceReadRange, &ReadRangeService{sh})
 	sh.RegisterUnconfirmedService(bacnet.UnconfirmedServiceChoiceWhoIs, &WhoIsService{sh})
 	sh.RegisterUnconfirmedService(bacnet.UnconfirmedServiceChoiceIAm, &IAmService{sh})
+	sh.RegisterUnconfirmedService(bacnet.UnconfirmedServiceChoiceWhoHas, &WhoHasService{sh})
+	sh.RegisterConfirmedService(bacnet.ConfirmedServiceChoiceDeviceCommunicationControl, &DeviceCommunicationControlService{sh})
+	sh.RegisterConfirmedService(bacnet.ConfirmedServiceChoiceReinitializeDevice, &ReinitializeDeviceService{sh})
 	ae.SetServiceLayer(sh)
 	return sh
 }
@@ -97,6 +102,13 @@ func (sh *ServiceHandler) HandleConfServIndication(
 	serviceChoice bacnet.BACnetConfirmedServiceChoice,
 ) {
 	logger.Tracef("recv confirmed-service-request service=%v invokeID=%d from %s", serviceChoice, indication.InvokeID, indication.Source)
+	if sh.CommunicationState() == bacnet.CommunicationDisable &&
+		serviceChoice != bacnet.ConfirmedServiceChoiceDeviceCommunicationControl &&
+		serviceChoice != bacnet.ConfirmedServiceChoiceReinitializeDevice {
+		logger.Trace("communication disabled: request dropped")
+		sh.applicationEntity.DropConfServRequest(indication.InvokeID, indication.Source)
+		return
+	}
 	srv, ok := sh.confirmedServices[serviceChoice]
 	if ok {
 		srv.HandleConfServIndication(indication)
@@ -133,6 +145,10 @@ func (sh *ServiceHandler) HandleUnconfServIndication(
 	serviceChoice bacnet.BACnetUnconfirmedServiceChoice,
 ) {
 	logger.Tracef("recv unconfirmed-service-request service=%v from %s", serviceChoice, indication.Source)
+	if sh.CommunicationState() == bacnet.CommunicationDisable {
+		logger.Trace("communication disabled: request ignored")
+		return
+	}
 	srv, ok := sh.unconfirmedServices[serviceChoice]
 	if ok {
 		srv.HandleUnconfServIndication(indication)
@@ -285,6 +301,9 @@ func (sh *ServiceHandler) AddObject(device *objectmodel.Device, obj objectmodel.
 
 // WhoIs sends a WhoIs broadcast. Pass nil for both limits to query all devices.
 func (sh *ServiceHandler) WhoIs(lowLimit, highLimit *uint32) error {
+	if err := sh.mayInitiate(); err != nil {
+		return err
+	}
 	req := NewWhoIsRequest(lowLimit, highLimit)
 	data, err := req.Marshal()
 	if err != nil {
@@ -294,8 +313,13 @@ func (sh *ServiceHandler) WhoIs(lowLimit, highLimit *uint32) error {
 	return sh.applicationEntity.SendWhoIsRequest(dest, networklayer.NormalPriority, data)
 }
 
-// IAmBroadcast sends an IAm broadcast for all local devices.
+// IAmBroadcast sends an IAm broadcast for all local devices. It returns
+// ErrCommunicationDisabled, and sends nothing, while DeviceCommunicationControl
+// disables initiation.
 func (sh *ServiceHandler) IAmBroadcast() error {
+	if err := sh.mayInitiate(); err != nil {
+		return err
+	}
 	for _, device := range sh.db.GetDevices() {
 		if err := sh.sendIAmForDevice(device); err != nil {
 			logger.Error("IAm broadcast failed: ", err)

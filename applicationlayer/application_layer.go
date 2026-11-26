@@ -689,6 +689,19 @@ const (
 	confReqSegHeaderLen      = 6 // type+flags, maxsegs/maxresp, invoke-id, seq-no, window-size, service-choice
 )
 
+// DropConfServRequest ends the server transaction of a confirmed request
+// the service layer does not answer, such as one received while
+// communication is disabled by DeviceCommunicationControl. Nothing is sent:
+// without it the request timer would abort the transaction.
+func (ae *ApplicationEntity) DropConfServRequest(invokeID uint, source *bacnet.BACnetAddress) {
+	transactionID := NewTransactionID(source, invokeID)
+	tr := ae.getServerTransaction(&transactionID)
+	if tr == nil || !tr.claimReply() {
+		return
+	}
+	ae.removeServerTransaction(&transactionID)
+}
+
 // SendConfServResponse sends a confirmed-service response for an in-progress server transaction.
 // data is the service-ack payload (empty for SimpleAck, non-empty for ComplexAck).
 func (ae *ApplicationEntity) SendConfServResponse(

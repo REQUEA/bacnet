@@ -81,6 +81,12 @@ func newDevice(instance uint32, name, model string) *objectmodel.Device {
 			bacnet.ServicesSupportedSubscribeCov,
 			bacnet.ServicesSupportedConfirmedCovNotification,
 			bacnet.ServicesSupportedUnconfirmedCovNotification,
+			bacnet.ServicesSupportedWhoIs,
+			bacnet.ServicesSupportedIAm,
+			bacnet.ServicesSupportedWhoHas,
+			bacnet.ServicesSupportedIHave,
+			bacnet.ServicesSupportedDeviceCommunicationControl,
+			bacnet.ServicesSupportedReinitializeDevice,
 		},
 		[]bacnet.BACnetObjectTypesSupported{
 			bacnet.ObjectTypesSupportedDevice,
@@ -169,6 +175,15 @@ func main() {
 			log.Fatalf("setpoint of device %d: %v", instance, err)
 		}
 		if err := vd.AddObject(sp); err != nil {
+			log.Fatalf("add object to device %d: %v", instance, err)
+		}
+		// Fan command: clients write it with a priority, and the field device
+		// follows Present_Value.
+		fan := objectmodel.NewBinaryOutputObject(1, "Fan", bacnet.BinaryInactive)
+		fan.OnPresentValueChange(func() {
+			log.Infof("device %d: fan %v (priority %d)", instance, fan.GetPresentValue(), fan.CurrentCommandPriority())
+		})
+		if err := vd.AddObject(fan); err != nil {
 			log.Fatalf("add object to device %d: %v", instance, err)
 		}
 		devices = append(devices, &simulatedDevice{vd: vd, temp: temp, phase: float64(i)})

@@ -122,6 +122,22 @@ func objectID(obj Object) *encoding.BACnetObjectIdentifier {
 	return id
 }
 
+// ObjectByName returns the object of the device, device object included,
+// whose Object_Name is name, or nil.
+func (d *Device) ObjectByName(name string) Object {
+	if nameOf(d.deviceObject.GetProperty(bacnet.ObjectName)) == name {
+		return d.deviceObject
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for _, obj := range d.objects {
+		if nameOf(obj.GetProperty(bacnet.ObjectName)) == name {
+			return obj
+		}
+	}
+	return nil
+}
+
 // GetObject returns the first object matching the given type and instance, or nil.
 func (d *Device) GetObject(objType bacnet.ObjectType, instance uint32) Object {
 	d.mu.RLock()

@@ -51,15 +51,12 @@ func (s *WritePropertyService) HandleConfServIndication(indication *applicationl
 		sendErr(bacnet.PropertyError, bacnet.WriteAccessDenied)
 		return
 	}
-	if err := prop.UnmarshalValue(req.propertyValue.Value()); err != nil {
+	if err := writeValue(prop, req.propertyValue.Value(), req.priority); err != nil {
 		logger.Error("could not write property value: ", err)
 		sendErr(objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.InvalidDataType))
 		return
 	}
-	// Trigger COV notifications if applicable.
-	if covSrc, ok := src.(covCapable); ok {
-		s.serviceHandler.CheckAndNotifyCOV(covSrc, propID)
-	}
+	s.serviceHandler.notifyWrite(src, propID)
 	// SimpleAck
 	if err := s.serviceHandler.applicationEntity.SendConfServResponse(
 		indication.InvokeID, indication.Source,
@@ -154,4 +151,31 @@ func (r *WritePropertyRequest) Marshal() ([]byte, error) {
 		result = append(result, tmp...)
 	}
 	return result, nil
+}
+
+// writeValue writes application-tagged data to prop. The Present_Value of a
+// commandable object is commanded at the given priority, DefaultPriority if
+// absent; other properties ignore the priority (ASHRAE 135, 15.9.1.1.5).
+func writeValue(prop objectmodel.Property, data []byte, priority encoding.Optional[*encoding.Unsigned]) error {
+	if cp, ok := prop.(objectmodel.CommandableProperty); ok {
+		p := uint(objectmodel.DefaultPriority)
+		if priority.Present() {
+			p = uint(min(priority.Get().Value(), 1<<16)) // out of range either way
+		}
+		return cp.CommandAt(data, p)
+	}
+	return prop.UnmarshalValue(data)
+}
+
+// notifyWrite sends the COV notifications for a write of propID. A new
+// Relinquish_Default can change Present_Value, so it is notified too.
+func (sh *ServiceHandler) notifyWrite(src propertySource, propID bacnet.PropertyIdentifier) {
+	covSrc, ok := src.(covCapable)
+	if !ok {
+		return
+	}
+	sh.CheckAndNotifyCOV(covSrc, propID)
+	if propID == bacnet.RelinquishDefault {
+		sh.CheckAndNotifyCOV(covSrc, bacnet.PresentValue)
+	}
 }

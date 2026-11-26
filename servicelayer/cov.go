@@ -901,6 +901,9 @@ func (sh *ServiceHandler) CheckAndNotifyCOV(src covCapable, changedPropID bacnet
 }
 
 func (sh *ServiceHandler) sendCOVNotificationToSubscriber(sub *covSubscription, data []byte) {
+	if sh.mayInitiate() != nil {
+		return // DeviceCommunicationControl: notifications are not sent
+	}
 	if sub.confirmed {
 		sh.applicationEntity.SendConfServRequest(
 			bacnet.ConfirmedServiceChoiceConfirmedCovNotification,
@@ -974,6 +977,9 @@ func (sh *ServiceHandler) SubscribeCOV(
 	confirmed bool,
 	lifetime uint32,
 ) error {
+	if err := sh.mayInitiate(); err != nil {
+		return err
+	}
 	var req SubscribeCOVRequest
 	req.subscriberProcessIdentifier.SetValue(uint64(processID))
 	req.monitoredObjectIdentifier.SetFromValues(objType, objInstance)
@@ -1010,6 +1016,9 @@ func (sh *ServiceHandler) CancelCOV(
 	objType uint16,
 	objInstance uint32,
 ) error {
+	if err := sh.mayInitiate(); err != nil {
+		return err
+	}
 	var req SubscribeCOVRequest
 	req.subscriberProcessIdentifier.SetValue(uint64(processID))
 	req.monitoredObjectIdentifier.SetFromValues(objType, objInstance)
@@ -1046,6 +1055,9 @@ func (sh *ServiceHandler) SubscribeCOVProperty(
 	confirmed bool,
 	lifetime uint32,
 ) error {
+	if err := sh.mayInitiate(); err != nil {
+		return err
+	}
 	var req SubscribeCOVPropertyRequest
 	req.subscriberProcessIdentifier.SetValue(uint64(processID))
 	req.monitoredObjectIdentifier.SetFromValues(objType, objInstance)
