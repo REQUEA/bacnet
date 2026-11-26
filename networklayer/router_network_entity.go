@@ -17,6 +17,7 @@ type RouterNetworkEntity struct {
 	ports       []*Port
 	scheduler   Scheduler[*NPDU]
 	routingCond sync.Cond
+	stopped     bool // guarded by routingCond.L
 }
 
 func NewRouterNetworkEntity() *RouterNetworkEntity {
@@ -128,6 +129,15 @@ func (e *RouterNetworkEntity) Start() {
 	}
 }
 
+// Stop ends the routing goroutine started by Start. NPDUs still queued are
+// dropped. The router cannot be restarted.
+func (e *RouterNetworkEntity) Stop() {
+	e.routingCond.L.Lock()
+	e.stopped = true
+	e.routingCond.L.Unlock()
+	e.routingCond.Broadcast()
+}
+
 func (e *RouterNetworkEntity) route() {
 routeloop:
 	for {
@@ -135,10 +145,13 @@ routeloop:
 		var ok bool
 		e.routingCond.L.Lock()
 		for {
+			if e.stopped {
+				e.routingCond.L.Unlock()
+				return
+			}
 			npdu, ok = e.scheduler.GetNext()
 			if !ok {
 				e.routingCond.Wait()
-				//time.Sleep(10 * time.Millisecond)
 			} else {
 				break
 			}
@@ -178,7 +191,13 @@ routeloop:
 					logger.Trace("routing to directly connected network ", npdu.Destination.Network)
 					dstMac := npdu.Destination.Mac
 					npdu.SetIsDestPresent(false)
-					err := p.ToDataLink(npdu, dstMac.GetBytes())
+					var err error
+					if dstMac == nil || len(dstMac.GetBytes()) == 0 {
+						// DLEN=0: a broadcast on that network (ASHRAE 135 6.2.2).
+						err = p.Broadcast(npdu)
+					} else {
+						err = p.ToDataLink(npdu, dstMac.GetBytes())
+					}
 					if err != nil {
 						logger.Error("error sending to datalink: ", err)
 					}
@@ -212,6 +231,9 @@ routeloop:
 func (e *RouterNetworkEntity) schedule(priority int, npdu *NPDU) error {
 	e.routingCond.L.Lock()
 	defer e.routingCond.L.Unlock()
+	if e.stopped {
+		return fmt.Errorf("router is stopped")
+	}
 	err := e.scheduler.Schedule(priority, npdu)
 	if err != nil {
 		return err
@@ -250,6 +272,10 @@ func (e *RouterNetworkEntity) NUnitDataIndication(sport *Port, dadr bacnet.MAC, 
 		}
 		if npdu.NetworkMessageType == RejectMessageToNetwork { //nolint:staticcheck // TODO: handle RejectMessageToNetwork
 		}
+		if npdu.Destination.Network == sport.Dnet {
+			logger.Trace("dropping network message for DNET ", sport.Dnet, " received on that network")
+			return nil
+		}
 		err := e.schedule(int(npdu.GetPriority()), npdu)
 		if err != nil {
 			logger.Error("error scheduling message for dnet ", npdu.Destination.Network, ": ", err)
@@ -269,23 +295,20 @@ func (e *RouterNetworkEntity) NUnitDataIndication(sport *Port, dadr bacnet.MAC, 
 			indication := buildNPDUIndication(npdu, sport, sadr, dadr)
 			e.apduHandler.HandleNUnitDataIndication(indication)
 		}
-		source := &bacnet.BACnetAddress{
-			Network: sport.Dnet,
-			Mac:     sadr,
-		}
-		npdu.SetSource(source)
+		e.setSourceIfAbsent(npdu, sport, sadr)
 		err := e.schedule(int(npdu.GetPriority()), npdu)
 		if err != nil {
 			logger.Error("error scheduling global broadcast application message")
 			return err
 		}
+	} else if npdu.Destination.Network == sport.Dnet {
+		// Addressed to the network it came from: every node there already
+		// saw it, and sending it back would echo it (and hand this port a
+		// DADR it may not be able to carry).
+		logger.Trace("Handle: dropping npdu for DNET ", sport.Dnet, " received on that network")
 	} else {
 		logger.Trace("Handle: npdu for DNET ", npdu.Destination.Network)
-		source := &bacnet.BACnetAddress{
-			Network: sport.Dnet,
-			Mac:     sadr,
-		}
-		npdu.SetSource(source)
+		e.setSourceIfAbsent(npdu, sport, sadr)
 		err := e.schedule(int(npdu.GetPriority()), npdu)
 		if err != nil {
 			logger.Error("error scheduling application message for network ", npdu.Destination.Network, ": ", err)
@@ -293,6 +316,18 @@ func (e *RouterNetworkEntity) NUnitDataIndication(sport *Port, dadr bacnet.MAC, 
 		}
 	}
 	return nil
+}
+
+// setSourceIfAbsent adds SNET/SADR to an NPDU about to be forwarded, so the
+// destination can answer through us. An NPDU that already carries a source
+// came through another router and keeps it: overwriting it would make the
+// reply go to the previous router instead of the originating device
+// (ASHRAE 135 6.5.4).
+func (e *RouterNetworkEntity) setSourceIfAbsent(npdu *NPDU, sport *Port, sadr bacnet.MAC) {
+	if npdu.IsSourcePresent() {
+		return
+	}
+	npdu.SetSource(&bacnet.BACnetAddress{Network: sport.Dnet, Mac: sadr})
 }
 
 func buildNPDUIndication(npdu *NPDU, sport *Port, sadr bacnet.MAC, dadr bacnet.MAC) *NPDUIndication {

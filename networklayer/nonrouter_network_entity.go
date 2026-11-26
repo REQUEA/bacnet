@@ -14,6 +14,18 @@ import (
 type NonRouterNetworkEntity struct {
 	CommonNetworkEntity
 	port *Port
+	// defaultRouter, when set, is the next hop for remote networks missing
+	// from the routing table. A node that sits behind a single router (a
+	// device on a virtual network, for instance) can always reach every
+	// remote network through it, and must not drop a reply while it waits
+	// for an I-Am-Router-To-Network that may never name the network.
+	defaultRouter bacnet.MAC
+}
+
+// SetDefaultRouter sets the next hop used for remote networks the routing
+// table does not know.
+func (ne *NonRouterNetworkEntity) SetDefaultRouter(mac bacnet.MAC) {
+	ne.defaultRouter = mac
 }
 
 func NewNonRouterNetworkEntity(p *Port) *NonRouterNetworkEntity {
@@ -25,7 +37,7 @@ func NewNonRouterNetworkEntity(p *Port) *NonRouterNetworkEntity {
 	}
 }
 
-func (ne *NonRouterNetworkEntity) NUnitDataIndication(sport *Port, _ bacnet.MAC, sadr bacnet.MAC, buf []byte) error {
+func (ne *NonRouterNetworkEntity) NUnitDataIndication(sport *Port, dadr bacnet.MAC, sadr bacnet.MAC, buf []byte) error {
 	if buf[0] != uint8(Version1) {
 		return fmt.Errorf("incorrect bacnet version: %d", buf[0])
 	}
@@ -49,6 +61,11 @@ func (ne *NonRouterNetworkEntity) NUnitDataIndication(sport *Port, _ bacnet.MAC,
 		}
 		if npdu.IsDestPresent() {
 			indication.Dest = npdu.Destination
+		} else if dadr != nil {
+			// The link-level destination tells a broadcast from a unicast;
+			// the application layer drops confirmed requests that were
+			// broadcast.
+			indication.Dest = &bacnet.BACnetAddress{Mac: dadr}
 		} else {
 			indication.Dest = &bacnet.BACnetAddress{Mac: sadr}
 		}
@@ -125,11 +142,23 @@ func (ne *NonRouterNetworkEntity) NUnitDataRequest(
 	default:
 		// transmission to remote network
 		entry, ok := ne.routingTable[dadr.Network]
+		if !ok && ne.defaultRouter != nil {
+			entry, ok = RoutingTableEntry{NextHop: ne.defaultRouter, Port: ne.port}, true
+		}
 		if !ok {
-			// TODO: drop or queue the message?
-			npdu := NewWhoIsRouterToNetworkNPDU(dadr.Network)
-			err := ne.port.Broadcast(npdu)
-			if err != nil {
+			// No known router yet. ASHRAE 135 6.5.2.1: the message may be
+			// broadcast on the local network with DNET/DADR in its header;
+			// the router to that network forwards it. Ask for the router at
+			// the same time so the next message goes unicast.
+			npdu := NewNPDU().
+				SetDest(dadr).
+				SetIsExpectingReply(der).
+				SetPriority(priority)
+			npdu.data = payload
+			if err := ne.port.Broadcast(npdu); err != nil {
+				return fmt.Errorf("broadcasting NPDU for network %d failed: %w", dadr.Network, err)
+			}
+			if err := ne.port.Broadcast(NewWhoIsRouterToNetworkNPDU(dadr.Network)); err != nil {
 				return fmt.Errorf("sending Who-Is-Router-To-Network %d failed: %w",
 					dadr.Network, err)
 			}

@@ -262,6 +262,11 @@ func (l *BACnetIPDatalink) Send(data []byte, destMAC []byte) error {
 		return fmt.Errorf("could not marshal BVLC: %w", err)
 	}
 	// TODO: adapt for IPv6
+	if len(destMAC) != 6 {
+		// A DADR from another kind of network (MS/TP, virtual...) cannot be
+		// an IP address; FromBytes would index past its end.
+		return fmt.Errorf("BACnet/IP MAC must be 6 bytes, got %d", len(destMAC))
+	}
 	dest := BACnetIPMAC{}
 	dest.FromBytes(destMAC)
 	logger.Trace("BACnetIP datalink: Send to ", dest.String())
