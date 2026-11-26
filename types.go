@@ -672,6 +672,48 @@ const (
 	IPModeBBMD    IPMode = 2
 )
 
+// BinaryPV is the value of the Present_Value of the binary object types.
+type BinaryPV uint32
+
+const (
+	BinaryInactive BinaryPV = 0
+	BinaryActive   BinaryPV = 1
+)
+
+// PolarityValue is the value of the Polarity property of Binary Input and
+// Binary Output objects.
+type PolarityValue uint32
+
+const (
+	PolarityNormal  PolarityValue = 0
+	PolarityReverse PolarityValue = 1
+)
+
+// CommunicationState is the enable-disable parameter of the
+// DeviceCommunicationControl service.
+type CommunicationState uint32
+
+const (
+	CommunicationEnable            CommunicationState = 0
+	CommunicationDisable           CommunicationState = 1
+	CommunicationDisableInitiation CommunicationState = 2
+)
+
+// ReinitializedState is the reinitialized-state-of-device parameter of the
+// ReinitializeDevice service.
+type ReinitializedState uint32
+
+const (
+	ReinitializeColdstart       ReinitializedState = 0
+	ReinitializeWarmstart       ReinitializedState = 1
+	ReinitializeStartBackup     ReinitializedState = 2
+	ReinitializeEndBackup       ReinitializedState = 3
+	ReinitializeStartRestore    ReinitializedState = 4
+	ReinitializeEndRestore      ReinitializedState = 5
+	ReinitializeAbortRestore    ReinitializedState = 6
+	ReinitializeActivateChanges ReinitializedState = 7
+)
+
 // BACnetStatusFlag represents bit positions within the StatusFlags property.
 type BACnetStatusFlag uint
 

@@ -6,8 +6,11 @@ import (
 )
 
 // AnalogValueObject implements the BACnet Analog Value object type.
+// NewCommandableAnalogValueObject creates one whose Present_Value is
+// commanded.
 type AnalogValueObject struct {
 	*ObjectBase
+	cmd *commandable[*encoding.Real] // nil if not commandable
 }
 
 func NewAnalogValueObject(
@@ -30,6 +33,8 @@ func (av *AnalogValueObject) GetPresentValue() float32 {
 	return av.GetProperty(bacnet.PresentValue).GetValue().(*encoding.Real).Value()
 }
 
+// SetPresentValue sets Present_Value, or commands v at DefaultPriority if the
+// object is commandable.
 func (av *AnalogValueObject) SetPresentValue(v float32) {
 	r := &encoding.Real{}
 	r.SetValue(v)

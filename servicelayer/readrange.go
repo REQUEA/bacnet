@@ -314,6 +314,9 @@ func (sh *ServiceHandler) ReadRange(
 	dest *bacnet.BACnetAddress,
 	spec ReadRangeSpec,
 ) (*ReadRangeAck, error) {
+	if err := sh.mayInitiate(); err != nil {
+		return nil, err
+	}
 	var req ReadRangeRequest
 	req.objectIdentifier.SetFromValues(spec.ObjType, spec.Instance)
 	req.propertyIdentifier.SetValue(uint32(spec.PropID))

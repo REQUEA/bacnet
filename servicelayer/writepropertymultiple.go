@@ -192,10 +192,11 @@ func (s *WritePropertyMultipleService) HandleConfServIndication(indication *appl
 
 	// Validate all writes first (all-or-nothing semantics).
 	type pendingWrite struct {
-		prop   objectmodel.Property
-		data   []byte
-		src    propertySource
-		propID bacnet.PropertyIdentifier
+		prop     objectmodel.Property
+		data     []byte
+		priority encoding.Optional[*encoding.Unsigned]
+		src      propertySource
+		propID   bacnet.PropertyIdentifier
 	}
 
 	var writes []pendingWrite
@@ -217,24 +218,23 @@ func (s *WritePropertyMultipleService) HandleConfServIndication(indication *appl
 				return
 			}
 			writes = append(writes, pendingWrite{
-				prop:   prop,
-				data:   pv.Value.Value(),
-				src:    src,
-				propID: propID,
+				prop:     prop,
+				data:     pv.Value.Value(),
+				priority: pv.Priority,
+				src:      src,
+				propID:   propID,
 			})
 		}
 	}
 
 	// Apply all writes.
 	for _, w := range writes {
-		if err := w.prop.UnmarshalValue(w.data); err != nil {
+		if err := writeValue(w.prop, w.data, w.priority); err != nil {
 			logger.Error("could not write property value: ", err)
 			sendErr(objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.InvalidDataType))
 			return
 		}
-		if covSrc, ok := w.src.(covCapable); ok {
-			s.serviceHandler.CheckAndNotifyCOV(covSrc, w.propID)
-		}
+		s.serviceHandler.notifyWrite(w.src, w.propID)
 	}
 
 	if err := s.serviceHandler.applicationEntity.SendConfServResponse(
@@ -252,6 +252,9 @@ func (sh *ServiceHandler) WritePropertyMultiple(
 	dest *bacnet.BACnetAddress,
 	specs []WriteAccessSpec,
 ) error {
+	if err := sh.mayInitiate(); err != nil {
+		return err
+	}
 	req := WritePropertyMultipleRequest{WriteAccessSpecs: specs}
 	data, err := req.Marshal()
 	if err != nil {

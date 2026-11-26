@@ -417,6 +417,36 @@ func (b *Boolean) Unmarshal(buf []byte) ([]byte, error) {
 	return buf[1:], nil
 }
 
+// Null is the BACnet NULL value. In a Priority_Array it marks a relinquished
+// slot, and in a WriteProperty to a commandable property it relinquishes the
+// command at the given priority.
+type Null struct{}
+
+func (n *Null) MarshalPrimitive() ([]byte, error) {
+	return []byte{applicationTagNull << tagNumberShift}, nil
+}
+
+func (n *Null) Unmarshal(buf []byte) ([]byte, error) {
+	if !IsNull(buf) {
+		return buf, fmt.Errorf("expected an application-tagged NULL")
+	}
+	return buf[1:], nil
+}
+
+// IsNull reports whether buf starts with an application-tagged NULL.
+func IsNull(buf []byte) bool {
+	return len(buf) > 0 && buf[0] == applicationTagNull<<tagNumberShift
+}
+
+// ApplicationTag returns the application tag number of the value buf starts
+// with, and false if it is empty or context-tagged.
+func ApplicationTag(buf []byte) (byte, bool) {
+	if len(buf) == 0 || buf[0]&classMask != 0 {
+		return 0, false
+	}
+	return (buf[0] & tagNumberMask) >> tagNumberShift, true
+}
+
 type BACnetObjectIdentifier struct {
 	objType  uint16
 	instance uint32

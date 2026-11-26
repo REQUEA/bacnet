@@ -21,6 +21,9 @@ func (sh *ServiceHandler) ReadPropertyRaw(
 	propID bacnet.PropertyIdentifier,
 	arrayIndex *uint,
 ) ([]byte, error) {
+	if err := sh.mayInitiate(); err != nil {
+		return nil, err
+	}
 	var req ReadPropertyRequest
 	req.objectIdentifier.SetFromValues(objType, instance)
 	req.propertyIdentifier.SetValue(uint32(propID))
@@ -83,6 +86,9 @@ func (sh *ServiceHandler) WriteProperty(
 	valueBytes []byte,
 	priority *uint8,
 ) error {
+	if err := sh.mayInitiate(); err != nil {
+		return err
+	}
 	var req WritePropertyRequest
 	req.objectIdentifier.SetFromValues(objType, instance)
 	req.propertyIdentifier.SetValue(uint32(propID))
@@ -121,6 +127,9 @@ func (sh *ServiceHandler) ReadPropertyMultiple(
 	dest *bacnet.BACnetAddress,
 	specs []ReadAccessSpec,
 ) ([]ReadAccessResult, error) {
+	if err := sh.mayInitiate(); err != nil {
+		return nil, err
+	}
 	req := ReadPropertyMultipleRequest{AccessSpecs: specs}
 	data, err := req.Marshal()
 	if err != nil {
