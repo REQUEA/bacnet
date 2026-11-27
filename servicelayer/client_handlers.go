@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/REQUEA/bacnet"
-	"github.com/REQUEA/bacnet/applicationlayer"
 	"github.com/REQUEA/bacnet/internal/encoding"
 	"github.com/REQUEA/bacnet/networklayer"
 )
@@ -41,11 +40,8 @@ func (sh *ServiceHandler) ReadPropertyRaw(
 		dest, true, networklayer.NormalPriority, data,
 	)
 	resp := future.WaitResponse(ctx)
-	if resp == nil {
-		return nil, fmt.Errorf("ReadProperty: timeout or cancelled")
-	}
-	if resp.Type != applicationlayer.ResponseConfirm {
-		return nil, fmt.Errorf("ReadProperty: request failed (response type %d)", resp.Type)
+	if err := responseError(ctx, "ReadProperty", resp); err != nil {
+		return nil, err
 	}
 	var ack ReadPropertyAck
 	if _, err := ack.Unmarshal(resp.Indication.Data); err != nil {
@@ -112,11 +108,8 @@ func (sh *ServiceHandler) WriteProperty(
 		dest, true, networklayer.NormalPriority, data,
 	)
 	resp := future.WaitResponse(ctx)
-	if resp == nil {
-		return fmt.Errorf("WriteProperty: timeout or cancelled")
-	}
-	if resp.Type != applicationlayer.ResponseConfirm {
-		return fmt.Errorf("WriteProperty: request failed (response type %d)", resp.Type)
+	if err := responseError(ctx, "WriteProperty", resp); err != nil {
+		return err
 	}
 	return nil
 }
@@ -140,11 +133,8 @@ func (sh *ServiceHandler) ReadPropertyMultiple(
 		dest, true, networklayer.NormalPriority, data,
 	)
 	resp := future.WaitResponse(ctx)
-	if resp == nil {
-		return nil, fmt.Errorf("ReadPropertyMultiple: timeout or cancelled")
-	}
-	if resp.Type != applicationlayer.ResponseConfirm {
-		return nil, fmt.Errorf("ReadPropertyMultiple: request failed (response type %d)", resp.Type)
+	if err := responseError(ctx, "ReadPropertyMultiple", resp); err != nil {
+		return nil, err
 	}
 	results, err := UnmarshalRPMAck(resp.Indication.Data)
 	if err != nil {

@@ -44,21 +44,42 @@ type APDUIndication struct {
 	Data          []byte
 }
 
+// ConfServResponseType tells how a confirmed request ended.
 type ConfServResponseType uint
 
 const (
-	ResponseConfirm = 0
-	ResponseReject  = 1
-	ResponseAbort   = 2
+	// ResponseConfirm: a SimpleAck or ComplexAck; Indication holds the ack.
+	ResponseConfirm ConfServResponseType = 0
+	// ResponseReject: the server sent a Reject PDU; Reason is the
+	// bacnet.RejectReason.
+	ResponseReject ConfServResponseType = 1
+	// ResponseAbort: the transaction was aborted, by the server or, if
+	// Local, by this device; Reason is the bacnet.AbortReason.
+	ResponseAbort ConfServResponseType = 2
 	// ResponseNetworkReject: a router rejected the request with
 	// Reject-Message-To-Network; NetworkReject tells why.
-	ResponseNetworkReject = 3
+	ResponseNetworkReject ConfServResponseType = 3
+	// ResponseError: the server sent an Error PDU; Indication.Data holds the
+	// error, starting with its class and code.
+	ResponseError ConfServResponseType = 4
+	// ResponseTimeout: no answer came after the retries.
+	ResponseTimeout ConfServResponseType = 5
 )
 
 type ConfServResponse struct {
 	Type          ConfServResponseType
 	Indication    *APDUIndication
 	NetworkReject *networklayer.NReportIndication
+	Reason        uint8 // ResponseReject, ResponseAbort
+	Local         bool  // ResponseAbort sent by this device
+}
+
+// localAbort is the response of a transaction this device aborts because a
+// PDU came that the transaction's state does not allow.
+var localAbort = &ConfServResponse{
+	Type:   ResponseAbort,
+	Reason: uint8(bacnet.AbortReasonInvalidApduInThisState),
+	Local:  true,
 }
 
 type ConfServFuture struct {

@@ -297,11 +297,8 @@ func (sh *ServiceHandler) WritePropertyMultiple(
 		dest, true, networklayer.NormalPriority, data,
 	)
 	resp := future.WaitResponse(ctx)
-	if resp == nil {
-		return fmt.Errorf("WritePropertyMultiple: timeout or cancelled")
-	}
-	if resp.Type != applicationlayer.ResponseConfirm {
-		return fmt.Errorf("WritePropertyMultiple: request failed (response type %d)", resp.Type)
+	if err := responseError(ctx, "WritePropertyMultiple", resp); err != nil {
+		return err
 	}
 	return nil
 }

@@ -235,3 +235,33 @@ func TestConsistencyClientInconsistentServiceChoice(t *testing.T) {
 		t.Errorf("expected ResponseAbort, got %d", resp.Type)
 	}
 }
+
+// A PDU the segmented-answer state does not allow aborts the transaction,
+// and the caller gets the abort rather than waiting until its context ends.
+func TestConsistencyClientUnexpectedPDUEndsWait(t *testing.T) {
+	net := &secTestNet{}
+	ae := NewApplicationEntity()
+	ae.SetNetworkEntity(net)
+	ae.SetServiceLayer(&secTestSH{device: newSecTestDevice()})
+	dest := newSecTestAddr(9, 10, 11, 12)
+
+	future := ae.SendConfServRequest(bacnet.ConfirmedServiceChoiceReadProperty, dest, true, 0, []byte{0x01})
+	if !waitMinSent(net, 1, time.Second) {
+		t.Fatal("request not sent")
+	}
+	ae.HandleNUnitDataIndication(&networklayer.NPDUIndication{
+		Source: dest, Dest: dest, Apdu: complexAckSegPDU(1, 0, 1, 12, true, []byte{0xCC}),
+	})
+	if !waitMinSent(net, 2, time.Second) {
+		t.Fatal("no SegmentAck for the first segment")
+	}
+	ae.HandleNUnitDataIndication(&networklayer.NPDUIndication{
+		Source: dest, Dest: dest, Apdu: []byte{uint8(SimpleAck << 4), 1, 12},
+	})
+
+	resp := future.WaitResponseWithTimeout(time.Second)
+	if resp == nil || resp.Type != ResponseAbort || !resp.Local ||
+		resp.Reason != uint8(bacnet.AbortReasonInvalidApduInThisState) {
+		t.Fatalf("response %+v, want a local abort, invalid-apdu-in-this-state", resp)
+	}
+}
