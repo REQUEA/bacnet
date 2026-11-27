@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -464,5 +465,35 @@ func TestGatewayDeviceReAdded(t *testing.T) {
 	np, err := f.read(t, vd.Address(), bacnet.NetworkPort, 1, bacnet.NetworkNumberProp)
 	if err != nil || np != uint64(1002) {
 		t.Errorf("Network_Port of the moved device: %v, %v", np, err)
+	}
+}
+
+// An application object with the name the gateway gives the Network_Port
+// keeps it: the port takes the next free name.
+func TestNetworkPortNameTaken(t *testing.T) {
+	f := newFixture(t)
+	vn, err := f.gw.AddVirtualNetwork(VirtualNetworkConfig{PortID: 2, Network: virtNet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := newDevice(1, "Meter 1")
+	db := objectmodel.NewObjectDatabase(&objectmodel.RemoteDeviceCache{})
+	if err := db.AddDevice(dev); err != nil {
+		t.Fatal(err)
+	}
+	taken := fmt.Sprintf("Virtual network %d", virtNet)
+	for _, name := range []string{taken, taken + " (2)"} {
+		if err := db.AddObject(dev, objectmodel.NewAnalogValueObject(uint32(len(dev.Objects())+1), name, bacnet.NoUnits)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	vd, err := vn.AddDevice(VirtualDeviceConfig{Device: dev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := vd.NetworkPort().GetProperty(bacnet.ObjectName).GetValue().(*encoding.CharacterString).Value()
+	if want := taken + " (3)"; name != want {
+		t.Errorf("Network_Port named %q, want %q", name, want)
 	}
 }
