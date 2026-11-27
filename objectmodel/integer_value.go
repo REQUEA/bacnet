@@ -21,6 +21,8 @@ func NewIntegerValueObject(
 	p[bacnet.PresentValue] = NewIntegerProperty(false, initialValue)
 	addStatusProperties(iv.ObjectBase)
 	p[bacnet.Units] = NewEnumeratedProperty(false, uint32(units))
+	// The COV_Increment of an Integer Value is an Unsigned.
+	p[bacnet.CovIncrement] = NewUnsignedProperty(false, 0)
 	iv.SetCOVProperties(bacnet.PresentValue, bacnet.StatusFlags)
 	return iv
 }

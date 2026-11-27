@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/REQUEA/bacnet"
@@ -29,10 +30,28 @@ type covSubscription struct {
 	objectInstance      uint32
 	propertyID          *bacnet.PropertyIdentifier // nil = all COV properties (SubscribeCOV)
 	propertyArrayIndex  *uint
-	covIncrement        *float32 // non-nil: apply COV-increment threshold for Real properties
+	covIncrement        *float32 // the SubscribeCOVProperty cov-increment, nil if absent
 	confirmed           bool
 	expiresAt           time.Time // zero = permanent
-	lastNotifiedValues  map[bacnet.PropertyIdentifier][]byte
+
+	// mu guards lastNotifiedValues: notifications for the same object can
+	// be checked concurrently.
+	mu                 sync.Mutex
+	lastNotifiedValues map[bacnet.PropertyIdentifier][]byte
+}
+
+// lastNotified returns the value of pid in the last notification sent, or
+// nil.
+func (sub *covSubscription) lastNotified(pid bacnet.PropertyIdentifier) []byte {
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	return sub.lastNotifiedValues[pid]
+}
+
+func (sub *covSubscription) setLastNotified(pid bacnet.PropertyIdentifier, v []byte) {
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	sub.lastNotifiedValues[pid] = v
 }
 
 func (sub *covSubscription) timeRemaining() uint32 {
@@ -863,28 +882,8 @@ func (sh *ServiceHandler) CheckAndNotifyCOV(src covCapable, changedPropID bacnet
 		if sub.propertyID != nil && *sub.propertyID != changedPropID {
 			continue
 		}
-		// COV-increment check for Real properties.
-		if sub.covIncrement != nil && *sub.covIncrement > 0 {
-			prop := src.GetProperty(changedPropID)
-			if prop != nil {
-				curBytes, err := prop.MarshalValue()
-				if err == nil {
-					lastBytes := sub.lastNotifiedValues[changedPropID]
-					if lastBytes != nil && len(curBytes) >= 5 && len(lastBytes) >= 5 {
-						curBits := uint32(curBytes[1])<<24 | uint32(curBytes[2])<<16 | uint32(curBytes[3])<<8 | uint32(curBytes[4])
-						lastBits := uint32(lastBytes[1])<<24 | uint32(lastBytes[2])<<16 | uint32(lastBytes[3])<<8 | uint32(lastBytes[4])
-						curVal := math.Float32frombits(curBits)
-						lastVal := math.Float32frombits(lastBits)
-						diff := curVal - lastVal
-						if diff < 0 {
-							diff = -diff
-						}
-						if diff < *sub.covIncrement {
-							continue
-						}
-					}
-				}
-			}
+		if belowCOVIncrement(sub, src, changedPropID) {
+			continue
 		}
 		data, err := sh.buildCOVNotification(sub, src)
 		if err != nil {
@@ -893,6 +892,83 @@ func (sh *ServiceHandler) CheckAndNotifyCOV(src covCapable, changedPropID bacnet
 		}
 		sh.sendCOVNotificationToSubscriber(sub, data)
 	}
+}
+
+// belowCOVIncrement reports whether the change of property pid of src is
+// too small to notify sub: a numeric value that moved by less than the
+// increment since the last notification (ASHRAE 135, 13.1). The increment is
+// the subscription's own, from SubscribeCOVProperty, or else, for
+// Present_Value, the object's COV_Increment. An increment of 0 reports any
+// change.
+func belowCOVIncrement(sub *covSubscription, src covCapable, pid bacnet.PropertyIdentifier) bool {
+	var increment float64
+	switch {
+	case sub.covIncrement != nil:
+		increment = float64(*sub.covIncrement)
+	case pid == bacnet.PresentValue:
+		p := src.GetProperty(bacnet.CovIncrement)
+		if p == nil {
+			return false
+		}
+		b, err := p.MarshalValue()
+		if err != nil {
+			return false
+		}
+		v, ok := numericValue(b)
+		if !ok {
+			return false
+		}
+		increment = v
+	default:
+		return false
+	}
+	if increment <= 0 {
+		return false
+	}
+	prop := src.GetProperty(pid)
+	if prop == nil {
+		return false
+	}
+	cur, err := prop.MarshalValue()
+	if err != nil {
+		return false
+	}
+	last := sub.lastNotified(pid)
+	curVal, ok1 := numericValue(cur)
+	lastVal, ok2 := numericValue(last)
+	return ok1 && ok2 && math.Abs(curVal-lastVal) < increment
+}
+
+// numericValue decodes an application-tagged Unsigned, INTEGER, REAL or
+// Double.
+func numericValue(b []byte) (float64, bool) {
+	tag, ok := encoding.ApplicationTag(b)
+	if !ok {
+		return 0, false
+	}
+	switch tag {
+	case 2:
+		var u encoding.Unsigned
+		if _, err := u.Unmarshal(b); err == nil {
+			return float64(u.Value()), true
+		}
+	case 3:
+		var i encoding.Integer
+		if _, err := i.Unmarshal(b); err == nil {
+			return float64(i.Value()), true
+		}
+	case 4:
+		var r encoding.Real
+		if _, err := r.Unmarshal(b); err == nil {
+			return float64(r.Value()), true
+		}
+	case 5:
+		var d encoding.Double
+		if _, err := d.Unmarshal(b); err == nil {
+			return d.Value(), true
+		}
+	}
+	return 0, false
 }
 
 func (sh *ServiceHandler) sendCOVNotificationToSubscriber(sub *covSubscription, data []byte) {
@@ -947,7 +1023,7 @@ func (sh *ServiceHandler) buildCOVNotification(sub *covSubscription, src covCapa
 		cpv.propertyIdentifier.SetValue(uint32(pid))
 		cpv.value = encoding.NewAbstract(valBytes)
 		values = append(values, cpv)
-		sub.lastNotifiedValues[pid] = valBytes
+		sub.setLastNotified(pid, valBytes)
 	}
 
 	var notif COVNotificationRequest
