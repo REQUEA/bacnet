@@ -189,3 +189,49 @@ func TestGatewayRequestToUnknownNetworkFailsFast(t *testing.T) {
 		})
 	}
 }
+
+// The Routing_Table of a router port lists the networks learned through
+// other routers on it.
+func TestGatewayRoutingTable(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.gw.AddVirtualNetwork(VirtualNetworkConfig{PortID: 2, Network: virtNet}); err != nil {
+		t.Fatal(err)
+	}
+	rd, err := f.gw.SetRouterDevice(newDevice(100, "Router"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustStart(t, f.gw)
+
+	// Another router on the physical network announces network 3000.
+	other, err := f.phys.AddPort([]byte{0x02})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Start()
+	if err := other.Send([]byte{0x01, 0x80, 0x01, 0x0B, 0xB8}, nil); err != nil { // I-Am-Router-To-Network 3000
+		t.Fatal(err)
+	}
+	want := []byte{0x0A, 0x0B, 0xB8, 0x19, 0x02, 0x29, 0x00} // 3000, MAC 02, available
+	deadline := time.Now().Add(time.Second)
+	for {
+		got, err := rd.NetworkPort(1).GetProperty(bacnet.RoutingTable).MarshalValue()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Equal(got, want) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Routing_Table of port 1 = % x, want % x", got, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got, err := rd.NetworkPort(2).GetProperty(bacnet.RoutingTable).MarshalValue(); err != nil || len(got) != 0 {
+		t.Errorf("Routing_Table of port 2 = % x, %v, want empty", got, err)
+	}
+	// Readable by a client.
+	if _, err := f.read(t, f.waitRemote(t, 100).Address(), bacnet.NetworkPort, 1, bacnet.RoutingTable); err != nil {
+		t.Errorf("reading Routing_Table: %v", err)
+	}
+}

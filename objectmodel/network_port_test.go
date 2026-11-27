@@ -152,3 +152,57 @@ func TestDeviceAddRemoveObject(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNetworkPortIPv4Gateway(t *testing.T) {
+	np := objectmodel.NewNetworkPortObject(1, "IP", objectmodel.NetworkPortConfig{NetworkType: bacnet.NetworkTypeIPv4, NetworkNumber: 10})
+	np.SetIPv4(net.ParseIP("192.168.1.10"), net.CIDRMask(24, 32), 47808, bacnet.IPModeNormal)
+	if got := marshal(t, np, bacnet.IPDefaultGateway); !bytes.Equal(got, []byte{0x64, 0, 0, 0, 0}) {
+		t.Errorf("default IP_Default_Gateway = % x", got)
+	}
+	if got := marshal(t, np, bacnet.IPDNSServer); len(got) != 0 {
+		t.Errorf("default IP_DNS_Server = % x, want empty", got)
+	}
+
+	np.SetIPv4Gateway(net.ParseIP("192.168.1.1"), net.ParseIP("192.168.1.2"), net.ParseIP("8.8.8.8"))
+	np.SetIPv4(net.ParseIP("192.168.1.11"), net.CIDRMask(24, 32), 47808, bacnet.IPModeNormal) // keeps them
+	if got := marshal(t, np, bacnet.IPDefaultGateway); !bytes.Equal(got, []byte{0x64, 192, 168, 1, 1}) {
+		t.Errorf("IP_Default_Gateway = % x", got)
+	}
+	want := []byte{0x64, 192, 168, 1, 2, 0x64, 8, 8, 8, 8}
+	if got := marshal(t, np, bacnet.IPDNSServer); !bytes.Equal(got, want) {
+		t.Errorf("IP_DNS_Server = % x, want % x", got, want)
+	}
+	list := propertyList(t, np)
+	for _, id := range []bacnet.PropertyIdentifier{bacnet.IPDefaultGateway, bacnet.IPDNSServer} {
+		if !slices.Contains(list, id) {
+			t.Errorf("Property_List lacks %v", id)
+		}
+	}
+}
+
+func TestNetworkPortRoutingTable(t *testing.T) {
+	np := objectmodel.NewNetworkPortObject(1, "Port", objectmodel.NetworkPortConfig{NetworkType: bacnet.NetworkTypeIPv4, NetworkNumber: 10})
+	var routes []objectmodel.RouterEntry
+	np.SetRoutingTable(func() []objectmodel.RouterEntry { return routes })
+	if got := marshal(t, np, bacnet.RoutingTable); len(got) != 0 {
+		t.Errorf("empty Routing_Table = % x", got)
+	}
+	routes = []objectmodel.RouterEntry{
+		{Network: 5, MAC: []byte{192, 168, 1, 20, 0xBA, 0xC0}, Status: objectmodel.RouterAvailable},
+		{Network: 3000, MAC: nil, Status: objectmodel.RouterBusy},
+	}
+	want := []byte{
+		0x09, 0x05, // [0] 5
+		0x1D, 0x06, 192, 168, 1, 20, 0xBA, 0xC0, // [1] 6 octets (extended length)
+		0x29, 0x00, // [2] available
+		0x0A, 0x0B, 0xB8, // [0] 3000
+		0x18,       // [1] empty
+		0x29, 0x01, // [2] busy
+	}
+	if got := marshal(t, np, bacnet.RoutingTable); !bytes.Equal(got, want) {
+		t.Errorf("Routing_Table = % x, want % x", got, want)
+	}
+	if np.GetProperty(bacnet.RoutingTable).IsWritable() {
+		t.Error("Routing_Table is writable")
+	}
+}

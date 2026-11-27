@@ -1,9 +1,11 @@
 package objectmodel
 
 import (
+	"fmt"
 	"net"
 
 	"github.com/REQUEA/bacnet"
+	"github.com/REQUEA/bacnet/internal/encoding"
 )
 
 // NetworkPortConfig describes the network a Network_Port object represents.
@@ -58,7 +60,9 @@ func NewNetworkPortObject(instance uint32, name string, cfg NetworkPortConfig) *
 }
 
 // SetIPv4 adds the BACnet/IP properties of a port whose Network_Type is IPv4:
-// BACnet_IP_Mode, IP_Address, IP_Subnet_Mask and BACnet_IP_UDP_Port.
+// BACnet_IP_Mode, IP_Address, IP_Subnet_Mask and BACnet_IP_UDP_Port, and,
+// unless SetIPv4Gateway set them, IP_Default_Gateway (0.0.0.0: none) and
+// IP_DNS_Server (empty).
 func (np *NetworkPortObject) SetIPv4(address net.IP, mask net.IPMask, udpPort uint16, mode bacnet.IPMode) {
 	ip4 := address.To4()
 	if ip4 == nil {
@@ -73,4 +77,109 @@ func (np *NetworkPortObject) SetIPv4(address net.IP, mask net.IPMask, udpPort ui
 	np.properties[bacnet.IPAddress] = NewOctetStringProperty(true, ip4)
 	np.properties[bacnet.IPSubnetMask] = NewOctetStringProperty(true, mask)
 	np.properties[bacnet.BACnetIPUDPPort] = NewUnsigned16Property(true, udpPort)
+	if _, ok := np.properties[bacnet.IPDefaultGateway]; !ok {
+		np.setIPv4Gateway(nil, nil)
+	}
 }
+
+// SetIPv4Gateway sets IP_Default_Gateway and IP_DNS_Server, the addresses of
+// the IP router and DNS servers of a BACnet/IP port. A nil gateway is
+// 0.0.0.0: none.
+func (np *NetworkPortObject) SetIPv4Gateway(gateway net.IP, dns ...net.IP) {
+	np.mu.Lock()
+	defer np.mu.Unlock()
+	np.setIPv4Gateway(gateway, dns)
+}
+
+func (np *NetworkPortObject) setIPv4Gateway(gateway net.IP, dns []net.IP) {
+	ip4 := func(ip net.IP) []byte {
+		if v4 := ip.To4(); v4 != nil {
+			return v4
+		}
+		return net.IPv4zero.To4()
+	}
+	np.properties[bacnet.IPDefaultGateway] = NewOctetStringProperty(true, ip4(gateway))
+	servers := NewBACnetArrayProperty[*encoding.OctetString](true)
+	for _, s := range dns {
+		servers.value.Append(encoding.NewOctetString(ip4(s)))
+	}
+	np.properties[bacnet.IPDNSServer] = servers
+}
+
+// RouterStatus is the status of a BACnetRouterEntry.
+type RouterStatus uint32
+
+const (
+	RouterAvailable    RouterStatus = 0
+	RouterBusy         RouterStatus = 1
+	RouterDisconnected RouterStatus = 2
+)
+
+// RouterEntry is a BACnetRouterEntry of the Routing_Table property: a
+// network reached through the router at MAC on the port.
+type RouterEntry struct {
+	Network bacnet.NetworkNumber
+	MAC     []byte
+	Status  RouterStatus
+}
+
+// SetRoutingTable adds the Routing_Table property of a router's port. Each
+// read calls routes, which returns the networks reached through other
+// routers on the port; directly connected networks are not listed.
+func (np *NetworkPortObject) SetRoutingTable(routes func() []RouterEntry) {
+	np.mu.Lock()
+	defer np.mu.Unlock()
+	np.properties[bacnet.RoutingTable] = &RoutingTableProperty{routes: routes}
+}
+
+// RoutingTableProperty is the Routing_Table property, a BACnetLIST of
+// BACnetRouterEntry read from the router each time.
+type RoutingTableProperty struct {
+	routes func() []RouterEntry
+}
+
+// GetValue returns the entries, a []RouterEntry.
+func (p *RoutingTableProperty) GetValue() any      { return p.routes() }
+func (p *RoutingTableProperty) SetValue(any) error { return fmt.Errorf("read-only") }
+func (p *RoutingTableProperty) IsWritable() bool   { return false }
+
+func (p *RoutingTableProperty) UnmarshalValue([]byte) error {
+	return NewAccessError(bacnet.PropertyError, bacnet.WriteAccessDenied, nil)
+}
+
+// MarshalValue encodes the entries, each
+//
+//	BACnetRouterEntry ::= SEQUENCE {
+//	    network-number    [0] Unsigned16,
+//	    mac-address       [1] OCTET STRING,
+//	    status            [2] ENUMERATED { available, busy, disconnected },
+//	    performance-index [3] Unsigned8 OPTIONAL }
+//
+// without the performance index.
+func (p *RoutingTableProperty) MarshalValue() ([]byte, error) {
+	var b []byte
+	for _, r := range p.routes() {
+		network := &encoding.Unsigned16{}
+		network.SetValue(uint16(r.Network))
+		n, err := network.MarshalTagged(0)
+		if err != nil {
+			return nil, err
+		}
+		n[0] |= contextClass
+		mac, err := encoding.NewOctetString(r.MAC).MarshalTagged(1)
+		if err != nil {
+			return nil, err
+		}
+		status, err := encoding.NewEnumerated(uint32(r.Status)).MarshalTagged(2)
+		if err != nil {
+			return nil, err
+		}
+		b = append(b, n...)
+		b = append(b, mac...)
+		b = append(b, status...)
+	}
+	return b, nil
+}
+
+// contextClass is the class bit of a BACnet tag that marks a context tag.
+const contextClass = 0x08
