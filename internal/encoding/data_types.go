@@ -98,14 +98,17 @@ func (u *Unsigned8) Unmarshal(buf []byte) ([]byte, error) {
 }
 
 func (u *Unsigned8) MarshalPrimitive() ([]byte, error) {
-	return u.MarshalTagged(uint(applicationTagUnsignedInt))
+	return append(createTagLen(applicationTagUnsignedInt, 1), u.value), nil
 }
 
+// MarshalTagged encodes the value with a BACnet context tag, setting the context class bit.
 func (u *Unsigned8) MarshalTagged(tag uint) ([]byte, error) {
 	if tag > maxTagNumber {
 		return nil, fmt.Errorf("tag number %d out of range", tag)
 	}
-	return append(createTagLen(byte(tag), 1), u.value), nil
+	result := append(createTagLen(byte(tag), 1), u.value)
+	result[0] |= classMask
+	return result, nil
 }
 
 type UnsignedBase[T uint16 | uint32 | uint64] struct {
@@ -140,10 +143,21 @@ func (u *UnsignedBase[T]) Unmarshal(buf []byte) ([]byte, error) {
 }
 
 func (u *UnsignedBase[T]) MarshalPrimitive() ([]byte, error) {
-	return u.MarshalTagged(uint(applicationTagUnsignedInt))
+	return u.marshal(uint(applicationTagUnsignedInt))
 }
 
+// MarshalTagged encodes the value with a BACnet context tag, setting the context class bit.
 func (u *UnsignedBase[T]) MarshalTagged(tag uint) ([]byte, error) {
+	result, err := u.marshal(tag)
+	if err != nil {
+		return nil, err
+	}
+	result[0] |= classMask
+	return result, nil
+}
+
+// marshal encodes the value with tag number tag, of application class.
+func (u *UnsignedBase[T]) marshal(tag uint) ([]byte, error) {
 	data := make([]byte, 0)
 	typeOfValue := reflect.TypeOf(u.value)
 	shift := typeOfValue.Bits() - 8
@@ -404,35 +418,59 @@ func (b *Boolean) MarshalPrimitive() ([]byte, error) {
 	return []byte{(applicationTagBoolean << tagNumberShift) | b.lvt()}, nil
 }
 
+// MarshalTagged encodes the value with a context tag. Unlike the
+// application-tagged form, which holds the value in the tag's LVT, a
+// context-tagged BOOLEAN has a length of 1 and one content octet, 0 or 1
+// (ASHRAE 135, 20.2.3).
 func (b *Boolean) MarshalTagged(tag uint) ([]byte, error) {
 	if tag > maxTagNumber {
 		return nil, fmt.Errorf("tag number %d out of range", tag)
 	}
 	if tag < 15 {
-		return []byte{byte(tag)<<tagNumberShift | classMask | b.lvt()}, nil
+		return []byte{byte(tag)<<tagNumberShift | classMask | 1, b.lvt()}, nil
 	}
 	// extended tag number in the following octet
-	return []byte{0xf<<tagNumberShift | classMask | b.lvt(), byte(tag)}, nil
+	return []byte{0xf<<tagNumberShift | classMask | 1, byte(tag), b.lvt()}, nil
 }
 
+// Unmarshal decodes an application-tagged BOOLEAN, whose value is the LVT,
+// or a context-tagged one, whose value is its one content octet.
 func (b *Boolean) Unmarshal(buf []byte) ([]byte, error) {
 	if len(buf) < 1 {
 		return buf, fmt.Errorf("buffer too short for Boolean")
 	}
 	tagByte := buf[0]
 	tag := (tagByte & tagNumberMask) >> tagNumberShift
-	if tagByte&classMask == 0 && tag != applicationTagBoolean {
-		return buf, fmt.Errorf("expected boolean tag %d, got %d", applicationTagBoolean, tag)
+	lvt := tagByte & lvtMask
+	if tagByte&classMask == 0 {
+		if tag != applicationTagBoolean {
+			return buf, fmt.Errorf("expected boolean tag %d, got %d", applicationTagBoolean, tag)
+		}
+		if lvt > 1 {
+			return buf, fmt.Errorf("invalid LVT %d for Boolean", lvt)
+		}
+		b.value = lvt == 1
+		return buf[1:], nil
 	}
-	switch tagByte & lvtMask {
+	i := 1
+	if tag == 0xf {
+		i++ // extended tag number
+	}
+	if lvt != 1 {
+		return buf, fmt.Errorf("context-tagged Boolean of length %d, want 1", lvt)
+	}
+	if len(buf) < i+1 {
+		return buf, fmt.Errorf("buffer too short for Boolean")
+	}
+	switch buf[i] {
 	case 0:
 		b.value = false
 	case 1:
 		b.value = true
 	default:
-		return buf, fmt.Errorf("invalid LVT %d for Boolean", tagByte&lvtMask)
+		return buf, fmt.Errorf("invalid Boolean value %d", buf[i])
 	}
-	return buf[1:], nil
+	return buf[i+1:], nil
 }
 
 // Null is the BACnet NULL value. In a Priority_Array it marks a relinquished
@@ -534,17 +572,12 @@ func (e *Enumerated) Unmarshal(buf []byte) ([]byte, error) {
 
 // MarshalPrimitive encodes the value with the BACnet Enumerated application tag (9).
 func (e *Enumerated) MarshalPrimitive() ([]byte, error) {
-	return e.UnsignedBase.MarshalTagged(uint(applicationTagEnumerated))
+	return e.marshal(uint(applicationTagEnumerated))
 }
 
 // MarshalTagged encodes the value with a BACnet context tag, setting the context class bit.
 func (e *Enumerated) MarshalTagged(tag uint) ([]byte, error) {
-	result, err := e.UnsignedBase.MarshalTagged(tag)
-	if err != nil {
-		return nil, err
-	}
-	result[0] |= classMask
-	return result, nil
+	return e.UnsignedBase.MarshalTagged(tag)
 }
 
 type BACnetPropertyIdentifier = Enumerated

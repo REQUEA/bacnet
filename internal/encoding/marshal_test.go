@@ -135,6 +135,7 @@ func TestMarshalUnsigned(t *testing.T) {
 	u8 := &Unsigned8{}
 	u8.SetValue(7)
 	checkMarshal(t, "Unsigned8", u8.MarshalPrimitive, []byte{0x21, 0x07})
+	checkMarshal(t, "Unsigned8 context 4", func() ([]byte, error) { return u8.MarshalTagged(4) }, []byte{0x49, 0x07})
 	if _, err := u8.MarshalTagged(300); err == nil {
 		t.Error("Unsigned8: tag 300 accepted")
 	}
@@ -142,7 +143,11 @@ func TestMarshalUnsigned(t *testing.T) {
 	u := &UnsignedBase[uint32]{}
 	u.SetValue(0x1234)
 	checkMarshal(t, "Unsigned", u.MarshalPrimitive, []byte{0x22, 0x12, 0x34})
-	checkMarshal(t, "Unsigned context 30", func() ([]byte, error) { return u.MarshalTagged(30) }, []byte{0xF2, 0x1E, 0x12, 0x34})
+	checkMarshal(t, "Unsigned context 0", func() ([]byte, error) { return u.MarshalTagged(0) }, []byte{0x0A, 0x12, 0x34})
+	checkMarshal(t, "Unsigned context 30", func() ([]byte, error) { return u.MarshalTagged(30) }, []byte{0xFA, 0x1E, 0x12, 0x34})
+	e := NewEnumerated(3)
+	checkMarshal(t, "Enumerated", e.MarshalPrimitive, []byte{0x91, 0x03})
+	checkMarshal(t, "Enumerated context 1", func() ([]byte, error) { return e.MarshalTagged(1) }, []byte{0x19, 0x03})
 	if _, err := u.MarshalTagged(255); err == nil {
 		t.Error("Unsigned: tag 255 accepted")
 	}
@@ -151,10 +156,44 @@ func TestMarshalUnsigned(t *testing.T) {
 func TestMarshalBooleanTagged(t *testing.T) {
 	b := &Boolean{}
 	b.SetValue(true)
-	checkMarshal(t, "context 2", func() ([]byte, error) { return b.MarshalTagged(2) }, []byte{0x29})
-	checkMarshal(t, "context 20", func() ([]byte, error) { return b.MarshalTagged(20) }, []byte{0xF9, 0x14})
+	checkMarshal(t, "context 2", func() ([]byte, error) { return b.MarshalTagged(2) }, []byte{0x29, 0x01})
+	checkMarshal(t, "context 20", func() ([]byte, error) { return b.MarshalTagged(20) }, []byte{0xF9, 0x14, 0x01})
+	b.SetValue(false)
+	checkMarshal(t, "context 2 false", func() ([]byte, error) { return b.MarshalTagged(2) }, []byte{0x29, 0x00})
 	if _, err := b.MarshalTagged(255); err == nil {
 		t.Error("tag 255 accepted")
+	}
+}
+
+func TestUnmarshalBoolean(t *testing.T) {
+	for _, c := range []struct {
+		in   []byte
+		want bool
+		rest int
+	}{
+		{[]byte{0x10, 0xAA}, false, 1}, // application, false
+		{[]byte{0x11}, true, 0},        // application, true
+		{[]byte{0x29, 0x00, 0xAA}, false, 1},
+		{[]byte{0x29, 0x01}, true, 0},
+		{[]byte{0xF9, 0x14, 0x01}, true, 0}, // context 20
+	} {
+		var b Boolean
+		rest, err := b.Unmarshal(c.in)
+		if err != nil || b.Value() != c.want || len(rest) != c.rest {
+			t.Errorf("% x: %v, %d left, %v; want %v, %d left", c.in, b.Value(), len(rest), err, c.want, c.rest)
+		}
+	}
+	for _, in := range [][]byte{
+		{0x12},       // application, LVT 2
+		{0x28},       // context, length 0
+		{0x29},       // context, no content octet
+		{0x29, 0x02}, // context, value 2
+		{0x2A, 0x00, 0x01},
+	} {
+		var b Boolean
+		if _, err := b.Unmarshal(in); err == nil {
+			t.Errorf("% x accepted", in)
+		}
 	}
 }
 
