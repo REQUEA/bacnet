@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/REQUEA/bacnet"
+	"github.com/REQUEA/bacnet/linklayer"
 	"github.com/REQUEA/bacnet/logger"
 )
 
@@ -28,11 +29,21 @@ type RouterNetworkEntity struct {
 
 	// now returns the current time; tests replace it. Set before Start.
 	now func() time.Time
+
+	// busyMu guards congested and busyHold. congested holds, for each port
+	// whose datalink reported congestion, the last time it did.
+	busyMu    sync.Mutex
+	congested map[*Port]time.Time
+	busyHold  time.Duration
 }
 
 // RouterBusyTimeout is how long a route stays unavailable after its next hop
 // reports that it is busy, unless it reports earlier that it is available.
 const RouterBusyTimeout = 30 * time.Second
+
+// DefaultBusyHold is how long the router stays busy for the networks behind
+// a port after the port's datalink last reported congestion.
+const DefaultBusyHold = time.Second
 
 var (
 	ErrInvalidPortID   = errors.New("port ID must not be 0")
@@ -51,9 +62,20 @@ func NewRouterNetworkEntity() *RouterNetworkEntity {
 		routingCond: sync.Cond{
 			L: &sync.Mutex{},
 		},
-		now: time.Now,
+		now:       time.Now,
+		congested: make(map[*Port]time.Time),
+		busyHold:  DefaultBusyHold,
 	}
 	return &result
+}
+
+// SetBusyHold sets how long the router stays busy for the networks behind a
+// port after the port's datalink last reported congestion. Default:
+// DefaultBusyHold.
+func (e *RouterNetworkEntity) SetBusyHold(d time.Duration) {
+	e.busyMu.Lock()
+	defer e.busyMu.Unlock()
+	e.busyHold = d
 }
 
 func (e *RouterNetworkEntity) NUnitDataRequest(
@@ -294,10 +316,7 @@ func (e *RouterNetworkEntity) routeNPDU(npdu *NPDU) {
 			for _, p := range e.portsSnapshot() {
 				if p != npdu.arrivalPort {
 					logger.Trace("passing npdu to port ", p.Dnet)
-					err := p.Broadcast(npdu)
-					if err != nil {
-						logger.Error("error sending to datalink: ", err)
-					}
+					e.broadcast(npdu, p)
 				}
 			}
 		}
@@ -307,18 +326,12 @@ func (e *RouterNetworkEntity) routeNPDU(npdu *NPDU) {
 		for _, p := range e.portsSnapshot() {
 			if p.Dnet == dnet {
 				logger.Trace("routing to directly connected network ", npdu.Destination.Network)
-				dstMac := npdu.Destination.Mac
+				var mac []byte // DLEN 0: a broadcast on network DNET (ASHRAE 135, 6.2.2)
+				if dstMac := npdu.Destination.Mac; dstMac != nil {
+					mac = dstMac.GetBytes()
+				}
 				npdu.SetIsDestPresent(false)
-				var err error
-				if dstMac == nil || len(dstMac.GetBytes()) == 0 {
-					// DLEN 0: a broadcast on network DNET (ASHRAE 135, 6.2.2).
-					err = p.Broadcast(npdu)
-				} else {
-					err = p.ToDataLink(npdu, dstMac.GetBytes())
-				}
-				if err != nil {
-					logger.Error("error sending to datalink: ", err)
-				}
+				e.forward(npdu, p, mac, dnet)
 				return
 			}
 		}
@@ -330,14 +343,130 @@ func (e *RouterNetworkEntity) routeNPDU(npdu *NPDU) {
 			npdu.HopCount--
 			if npdu.HopCount > 0 {
 				logger.Trace("routing to next router for network ", dest.Port.Dnet)
-				err := dest.Port.ToDataLink(npdu, dest.NextHop.GetBytes())
-				if err != nil {
-					logger.Error("error sending to datalink: ", err)
-				}
+				e.forward(npdu, dest.Port, dest.NextHop.GetBytes(), dnet)
 			}
 		} else {
 			logger.Trace("no route for DNET ", npdu.Destination.Network)
 			e.rejectNoRoute(npdu)
+		}
+	}
+}
+
+// forward sends npdu on port p to mac, or broadcasts it there if mac is
+// empty; p is the way to network dnet. The originator gets a
+// Reject-Message-To-Network if the NPDU is longer than p's datalink carries
+// (reason 4), or if the datalink is congested (reason 2), in which case the
+// router also announces that it is busy.
+func (e *RouterNetworkEntity) forward(npdu *NPDU, p *Port, mac []byte, dnet bacnet.NetworkNumber) {
+	if tooLong(npdu, p) {
+		logger.Trace("NPDU for network ", dnet, " too long for port ", p.ID)
+		e.reject(npdu, RejectReasonMessageTooLong, dnet)
+		return
+	}
+	var err error
+	if len(mac) == 0 {
+		err = p.Broadcast(npdu)
+	} else {
+		err = p.ToDataLink(npdu, mac)
+	}
+	switch {
+	case err == nil:
+	case errors.Is(err, linklayer.ErrDatalinkBusy):
+		logger.Trace("port ", p.ID, " busy: ", err)
+		e.reject(npdu, RejectReasonRouterBusy, dnet)
+		e.congestion(p)
+	default:
+		logger.Error("sending to port ", p.ID, " failed: ", err)
+	}
+}
+
+// broadcast forwards a global broadcast on port p. A broadcast gets no
+// Reject-Message-To-Network: one too long for p is not sent there.
+func (e *RouterNetworkEntity) broadcast(npdu *NPDU, p *Port) {
+	if tooLong(npdu, p) {
+		logger.Trace("global broadcast too long for port ", p.ID)
+		return
+	}
+	err := p.Broadcast(npdu)
+	switch {
+	case err == nil:
+	case errors.Is(err, linklayer.ErrDatalinkBusy):
+		e.congestion(p)
+	default:
+		logger.Error("broadcast on port ", p.ID, " failed: ", err)
+	}
+}
+
+// tooLong reports whether the NPDU carries more than p's datalink can.
+func tooLong(npdu *NPDU, p *Port) bool {
+	return uint(len(npdu.data)) > p.DatalinkPort().MaxPDULength()
+}
+
+// congestion records that port p's datalink is congested. The first time,
+// the router broadcasts Router-Busy-To-Network on its other ports for the
+// networks reached through p, and Router-Available-To-Network once p has
+// stayed clear for the busy hold time.
+func (e *RouterNetworkEntity) congestion(p *Port) {
+	e.busyMu.Lock()
+	_, busy := e.congested[p]
+	e.congested[p] = e.now()
+	hold := e.busyHold
+	e.busyMu.Unlock()
+	if busy {
+		return
+	}
+	e.announceBusy(p, RouterBusyToNewtork)
+	time.AfterFunc(hold, func() { e.checkAvailable(p) })
+}
+
+// checkAvailable ends the busy state of port p if it has had no congestion
+// for the busy hold time, and checks again later otherwise.
+func (e *RouterNetworkEntity) checkAvailable(p *Port) {
+	e.busyMu.Lock()
+	last, ok := e.congested[p]
+	if !ok {
+		e.busyMu.Unlock()
+		return
+	}
+	if wait := last.Add(e.busyHold).Sub(e.now()); wait > 0 {
+		e.busyMu.Unlock()
+		time.AfterFunc(wait, func() { e.checkAvailable(p) })
+		return
+	}
+	delete(e.congested, p)
+	e.busyMu.Unlock()
+	e.announceBusy(p, RouterAvailableToNetwork)
+}
+
+// announceBusy broadcasts a Router-Busy-To-Network or
+// Router-Available-To-Network message, listing the networks reached through
+// port p, on the router's other ports. Nothing is sent once p is removed.
+func (e *RouterNetworkEntity) announceBusy(p *Port, typ NetworkMessageType) {
+	ports := e.portsSnapshot()
+	if !slices.Contains(ports, p) {
+		return
+	}
+	dnets := []bacnet.NetworkNumber{p.Dnet}
+	e.routingMu.RLock()
+	for dnet, entry := range e.routingTable {
+		if entry.Port == p {
+			dnets = append(dnets, dnet)
+		}
+	}
+	e.routingMu.RUnlock()
+	slices.Sort(dnets[1:])
+	msg := NewNPDU().SetNetworkMessageType(typ)
+	data := make([]byte, 0, 2*len(dnets))
+	for _, dnet := range dnets {
+		data = binary.BigEndian.AppendUint16(data, uint16(dnet))
+	}
+	msg.data = data
+	for _, other := range ports {
+		if other == p {
+			continue
+		}
+		if err := other.Broadcast(msg); err != nil {
+			logger.Error(typ, " on port ", other.ID, " failed: ", err)
 		}
 	}
 }
@@ -454,8 +583,9 @@ func (e *RouterNetworkEntity) handleNetworkLayerMessage(source *Port, sadr bacne
 		return e.handleWhoIsRouterToNetwork(source, sadr, npdu)
 	case IAmRouterToNetwork:
 		return e.handleIAmRouterToNetwork(source, sadr, npdu)
-	case ICouldBeRouterToNetwork:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
+	case ICouldBeRouterToNetwork, InitializeRoutingTableAck:
+		// Answers to requests this router does not send.
+		logger.Trace("ignoring ", npdu.NetworkMessageType)
 	case RejectMessageToNetwork:
 		e.handleReject(source, sadr, npdu)
 		// Addressed to this router: a reply to a request of its own device.
@@ -472,28 +602,12 @@ func (e *RouterNetworkEntity) handleNetworkLayerMessage(source *Port, sadr bacne
 		return e.handleRouterBusy(source, sadr, npdu, false)
 	case InitializeRoutingTable:
 		return e.handleInitializeRoutingTable(source, sadr, npdu)
-	case InitializeRoutingTableAck:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
-	case EstablishConnectionToNetwork:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
-	case DisconnectConnectionToNetwork:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
-	case ChallengeRequest:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
-	case SecurityPayload:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
-	case SecurityResponse:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
-	case RequestKeyUpdate:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
-	case UpdateKeySet:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
-	case UpdateDistributionKey:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
-	case RequestMasterKey:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
-	case SetMasterKey:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
+	case EstablishConnectionToNetwork, DisconnectConnectionToNetwork,
+		ChallengeRequest, SecurityPayload, SecurityResponse, RequestKeyUpdate,
+		UpdateKeySet, UpdateDistributionKey, RequestMasterKey, SetMasterKey:
+		// Known, but not implemented: PTP half-routers and the network
+		// security of 135-2008 to 135-2016 (clause 24, removed since).
+		e.rejectUnknownMessage(source, sadr, npdu)
 	case WhatIsNetworkNumber:
 		// Router ports always have a configured network number.
 		return source.Broadcast(NewNetworkNumberIsNPDU(source.Dnet, true))
@@ -507,9 +621,22 @@ func (e *RouterNetworkEntity) handleNetworkLayerMessage(source *Port, sadr bacne
 				", whose network number is configured as ", source.Dnet)
 		}
 	default:
-		logger.Trace(npdu.NetworkMessageType, " is not supported")
+		e.rejectUnknownMessage(source, sadr, npdu)
 	}
 	return nil
+}
+
+// rejectUnknownMessage answers a network message of a type this router does
+// not implement with Reject-Message-To-Network, reason 3 (ASHRAE 135,
+// 6.4.4). The DNET field is 0: the message had none. A global broadcast is
+// not answered: every router would reject it.
+func (e *RouterNetworkEntity) rejectUnknownMessage(source *Port, sadr bacnet.MAC, npdu *NPDU) {
+	logger.Trace(npdu.NetworkMessageType, " is not supported")
+	if npdu.IsDestPresent() {
+		return
+	}
+	addSource(npdu, source, sadr)
+	e.reject(npdu, RejectReasonUnknownMessageType, 0)
 }
 
 func (e *RouterNetworkEntity) handleWhoIsRouterToNetwork(source *Port, sadr bacnet.MAC, npdu *NPDU) error {
