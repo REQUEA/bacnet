@@ -18,9 +18,7 @@ func NewAnalogInputObject(
 	ai := &AnalogInputObject{ObjectBase: NewObjectBase(bacnet.AnalogInput, instanceID, name)}
 	p := ai.properties
 	p[bacnet.PresentValue] = NewRealProperty(false, 0.0)
-	p[bacnet.StatusFlags] = NewStatusFlagsProperty()
-	p[bacnet.EventState] = NewEnumeratedProperty(true, uint32(bacnet.EventStateNormal))
-	p[bacnet.OutOfService] = NewBooleanProperty(false, false)
+	addStatusProperties(ai.ObjectBase)
 	p[bacnet.Units] = NewEnumeratedProperty(false, uint32(units))
 	p[bacnet.CovIncrement] = NewRealProperty(false, 0.0)
 	ai.SetCOVProperties(bacnet.PresentValue, bacnet.StatusFlags)

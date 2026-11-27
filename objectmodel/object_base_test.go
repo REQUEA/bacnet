@@ -138,7 +138,7 @@ func TestObjectBaseProperties(t *testing.T) {
 func TestBuiltInObjectsPropertyList(t *testing.T) {
 	ai := objectmodel.NewAnalogInputObject(1, "Temp", bacnet.DegreesCelsius)
 	want := []bacnet.PropertyIdentifier{bacnet.PresentValue, bacnet.StatusFlags, bacnet.EventState,
-		bacnet.OutOfService, bacnet.Units, bacnet.CovIncrement}
+		bacnet.Reliability, bacnet.OutOfService, bacnet.Units, bacnet.CovIncrement}
 	slices.Sort(want)
 	if got := propertyList(t, ai); !slices.Equal(got, want) {
 		t.Errorf("Analog Input Property_List = %v, want %v", got, want)

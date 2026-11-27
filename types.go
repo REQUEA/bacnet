@@ -280,6 +280,59 @@ const (
 	UnconfirmedServiceChoiceYouAre                             BACnetUnconfirmedServiceChoice = 14
 )
 
+// confirmedServicesSupported maps the confirmed services whose
+// Protocol_Services_Supported bit differs from their service choice.
+var confirmedServicesSupported = map[BACnetConfirmedServiceChoice]BACnetServicesSupported{
+	ConfirmedServiceChoiceReadRange:                        ServicesSupportedReadRange,
+	ConfirmedServiceChoiceLifeSafetyOperation:              ServicesSupportedLifeSafetyOperation,
+	ConfirmedServiceChoiceSubscribeCovProperty:             ServicesSupportedSubscribeCovProperty,
+	ConfirmedServiceChoiceGetEventInformation:              ServicesSupportedGetEventInformation,
+	ConfirmedServiceChoiceSubscribeCovPropertyMultiple:     ServicesSupportedSubscribeCovPropertyMultiple,
+	ConfirmedServiceChoiceConfirmedCovNotificaitonMultiple: ServicesSupportedConfirmedCovNotificationMultiple,
+	ConfirmedServiceChoiceConfimedAuditNotification:        ServicesSupportedConfirmedAuditNotification,
+	ConfirmedServiceChoiceAuditLogQuery:                    ServicesSupportedAuditLogQuery,
+	ConfirmedServiceChoiceAuthRequest:                      ServicesSupportedAuthRequest,
+}
+
+// ServicesSupported returns the bit of Protocol_Services_Supported for the
+// service, and false for a service choice the protocol does not define.
+func (c BACnetConfirmedServiceChoice) ServicesSupported() (BACnetServicesSupported, bool) {
+	if c <= ConfirmedServiceChoiceVtData {
+		// Choices 0 to 23 have the same number as their bit; 13 (Read-
+		// Property-Conditional) is removed but keeps its bit.
+		return BACnetServicesSupported(c), true
+	}
+	s, ok := confirmedServicesSupported[c]
+	return s, ok
+}
+
+// unconfirmedServicesSupported maps the unconfirmed services to their
+// Protocol_Services_Supported bit.
+var unconfirmedServicesSupported = map[BACnetUnconfirmedServiceChoice]BACnetServicesSupported{
+	UnconfirmedServiceChoiceIAm:                                ServicesSupportedIAm,
+	UnconfirmedServiceChoiceIHave:                              ServicesSupportedIHave,
+	UnconfirmedServiceChoiceUnconfirmedCovNotification:         ServicesSupportedUnconfirmedCovNotification,
+	UnconfirmedServiceChoiceUnconfirmedEventNotification:       ServicesSupportedUnconfirmedEventNotification,
+	UnconfirmedServiceChoiceUnconfirmedPrivateTransfer:         ServicesSupportedUnconfirmedPrivateTransfer,
+	UnconfirmedServiceChoiceUnconfirmedTextMessage:             ServicesSupportedUnconfirmedTextMessage,
+	UnconfirmedServiceChoiceTimeSynchronization:                ServicesSupportedTimeSynchronization,
+	UnconfirmedServiceChoiceWhoHas:                             ServicesSupportedWhoHas,
+	UnconfirmedServiceChoiceWhoIs:                              ServicesSupportedWhoIs,
+	UnconfirmedServiceChoiceUtcTimeSynchronization:             ServicesSupportedUtcTimeSynchronization,
+	UnconfirmedServiceChoiceWriteGroup:                         ServicesSupportedWriteGroup,
+	UnconfirmedServiceChoiceUnconfirmedCovNotificationMultiple: ServicesSupportedUnconfirmedCovNotificationMultiple,
+	UnconfirmedServiceChoiceUnconfirmedAuditNotification:       ServicesSupportedUnconfirmedAuditNotification,
+	UnconfirmedServiceChoiceWhoAmI:                             ServicesSupportedWhoAmI,
+	UnconfirmedServiceChoiceYouAre:                             ServicesSupportedYouAre,
+}
+
+// ServicesSupported returns the bit of Protocol_Services_Supported for the
+// service, and false for a service choice the protocol does not define.
+func (c BACnetUnconfirmedServiceChoice) ServicesSupported() (BACnetServicesSupported, bool) {
+	s, ok := unconfirmedServicesSupported[c]
+	return s, ok
+}
+
 const (
 	LocalDNET     = 0x0
 	BroadcastDNET = 0xffff

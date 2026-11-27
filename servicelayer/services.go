@@ -26,6 +26,7 @@ type ServiceHandler struct {
 	covMu               sync.Mutex
 	covNotifyCallback   func(COVNotificationRequest)
 	dm                  deviceManagement
+	ihave               ihaveState
 }
 
 // NewServiceHandler creates a ServiceHandler for the given ObjectDatabase and wires it into the ApplicationEntity.
@@ -45,6 +46,7 @@ func NewServiceHandler(ae *applicationlayer.ApplicationEntity, db *objectmodel.O
 	sh.RegisterUnconfirmedService(bacnet.UnconfirmedServiceChoiceWhoIs, &WhoIsService{sh})
 	sh.RegisterUnconfirmedService(bacnet.UnconfirmedServiceChoiceIAm, &IAmService{sh})
 	sh.RegisterUnconfirmedService(bacnet.UnconfirmedServiceChoiceWhoHas, &WhoHasService{sh})
+	sh.RegisterUnconfirmedService(bacnet.UnconfirmedServiceChoiceIHave, &IHaveService{sh})
 	sh.RegisterConfirmedService(bacnet.ConfirmedServiceChoiceDeviceCommunicationControl, &DeviceCommunicationControlService{sh})
 	sh.RegisterConfirmedService(bacnet.ConfirmedServiceChoiceReinitializeDevice, &ReinitializeDeviceService{sh})
 	ae.SetServiceLayer(sh)
@@ -83,18 +85,30 @@ func (sh *ServiceHandler) GetRemoteDevice(instance uint32) *objectmodel.RemoteDe
 	return sh.db.GetRemoteDeviceByInstance(instance)
 }
 
+// RegisterConfirmedService makes the handler execute the service with
+// service, and marks it in Protocol_Services_Supported of the handler's
+// devices, those added later included.
 func (sh *ServiceHandler) RegisterConfirmedService(
 	serviceChoice bacnet.BACnetConfirmedServiceChoice,
 	service ConfirmedService,
 ) {
 	sh.confirmedServices[serviceChoice] = service
+	if s, ok := serviceChoice.ServicesSupported(); ok {
+		sh.db.MarkServiceSupported(s)
+	}
 }
 
+// RegisterUnconfirmedService makes the handler execute the service with
+// service, and marks it in Protocol_Services_Supported like
+// RegisterConfirmedService.
 func (sh *ServiceHandler) RegisterUnconfirmedService(
 	serviceChoice bacnet.BACnetUnconfirmedServiceChoice,
 	service UnconfirmedService,
 ) {
 	sh.unconfirmedServices[serviceChoice] = service
+	if s, ok := serviceChoice.ServicesSupported(); ok {
+		sh.db.MarkServiceSupported(s)
+	}
 }
 
 func (sh *ServiceHandler) HandleConfServIndication(

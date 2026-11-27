@@ -74,25 +74,10 @@ func newDevice(instance uint32, name, model string) *objectmodel.Device {
 	return objectmodel.NewDevice(objectmodel.NewDeviceObject(
 		id, name, bacnet.DeviceStatusOperational,
 		"REQUEA", 0, model, "1.0", "1.0",
-		[]bacnet.BACnetServicesSupported{
-			bacnet.ServicesSupportedReadProperty,
-			bacnet.ServicesSupportedWriteProperty,
-			bacnet.ServicesSupportedReadPropertyMultiple,
-			bacnet.ServicesSupportedSubscribeCov,
-			bacnet.ServicesSupportedConfirmedCovNotification,
-			bacnet.ServicesSupportedUnconfirmedCovNotification,
-			bacnet.ServicesSupportedWhoIs,
-			bacnet.ServicesSupportedIAm,
-			bacnet.ServicesSupportedWhoHas,
-			bacnet.ServicesSupportedIHave,
-			bacnet.ServicesSupportedDeviceCommunicationControl,
-			bacnet.ServicesSupportedReinitializeDevice,
-		},
-		[]bacnet.BACnetObjectTypesSupported{
-			bacnet.ObjectTypesSupportedDevice,
-			bacnet.ObjectTypesSupportedAnalogInput,
-			bacnet.ObjectTypesSupportedAnalogValue,
-		},
+		// Protocol_Services_Supported and Protocol_Object_Types_Supported
+		// are filled in from the services the stack executes and the
+		// objects the device holds.
+		nil, nil,
 		1476, bacnet.SegmentationSupportBoth,
 		3000, 3, 0, 16,
 	))

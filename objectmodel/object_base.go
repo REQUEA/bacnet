@@ -29,6 +29,13 @@ type ObjectBase struct {
 	owner         *Device
 	properties    map[bacnet.PropertyIdentifier]Property
 	covProperties []bacnet.PropertyIdentifier
+	rel           reliabilityState
+}
+
+// boundProperty is implemented by properties that report to the object
+// holding them: function-backed properties report communication failures.
+type boundProperty interface {
+	bind(o *ObjectBase)
 }
 
 // NewObjectBase creates an object with the three required identification
@@ -88,6 +95,9 @@ func (o *ObjectBase) SetProperty(id bacnet.PropertyIdentifier, p Property) error
 	}
 	if p == nil {
 		return fmt.Errorf("property %v: nil property", id)
+	}
+	if b, ok := p.(boundProperty); ok {
+		b.bind(o)
 	}
 	if id != bacnet.ObjectName {
 		o.mu.Lock()

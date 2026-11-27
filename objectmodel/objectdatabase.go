@@ -32,6 +32,8 @@ type ObjectDatabase struct {
 	devices      []*Device
 	objectsByKey map[uint32]Object // global index: object identifier uint32 → Object
 	remoteCache  *RemoteDeviceCache
+	// services are the services marked with MarkServiceSupported.
+	services []bacnet.BACnetServicesSupported
 }
 
 // compile-time check
@@ -146,7 +148,25 @@ func (db *ObjectDatabase) AddDevice(device *Device) error {
 		db.objectsByKey[k] = obj
 	}
 	db.devices = append(db.devices, device)
+	for _, s := range db.services {
+		devObj.markServiceSupported(s)
+	}
 	return nil
+}
+
+// MarkServiceSupported sets the bit of s in Protocol_Services_Supported of
+// every device of the database, present and future. The service layer calls
+// it for each service it executes, so that the property always lists them;
+// bits given to NewDeviceObject are kept.
+func (db *ObjectDatabase) MarkServiceSupported(s bacnet.BACnetServicesSupported) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if !slices.Contains(db.services, s) {
+		db.services = append(db.services, s)
+	}
+	for _, d := range db.devices {
+		d.DeviceObject().markServiceSupported(s)
+	}
 }
 
 // GetDevices returns a snapshot of the registered local devices.

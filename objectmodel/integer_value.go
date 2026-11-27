@@ -19,9 +19,7 @@ func NewIntegerValueObject(
 	iv := &IntegerValueObject{ObjectBase: NewObjectBase(bacnet.IntegerValue, instanceID, name)}
 	p := iv.properties
 	p[bacnet.PresentValue] = NewIntegerProperty(false, initialValue)
-	p[bacnet.StatusFlags] = NewStatusFlagsProperty()
-	p[bacnet.EventState] = NewEnumeratedProperty(true, uint32(bacnet.EventStateNormal))
-	p[bacnet.OutOfService] = NewBooleanProperty(false, false)
+	addStatusProperties(iv.ObjectBase)
 	p[bacnet.Units] = NewEnumeratedProperty(false, uint32(units))
 	iv.SetCOVProperties(bacnet.PresentValue, bacnet.StatusFlags)
 	return iv
