@@ -31,9 +31,7 @@ func NewNonRouterNetworkEntity(p *Port) *NonRouterNetworkEntity {
 }
 
 func (ne *NonRouterNetworkEntity) NUnitDataIndication(sport *Port, _ bacnet.MAC, sadr bacnet.MAC, buf []byte) error {
-	if buf[0] != uint8(Version1) {
-		return fmt.Errorf("incorrect bacnet version: %d", buf[0])
-	}
+	// UnmarshalBinary rejects an empty NPDU or a wrong version.
 	npdu := &NPDU{}
 	err := npdu.UnmarshalBinary(buf)
 	if err != nil {

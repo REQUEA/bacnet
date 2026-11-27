@@ -3,8 +3,10 @@ package networklayer
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"maps"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -50,12 +52,25 @@ func (p *Port) SetNetworkEntity(e NetworkEntity) {
 	p.networkEntity = e
 }
 
-func (p *Port) HandleNPDU(dadr bacnet.MAC, sadr bacnet.MAC, buf []byte) error {
+// HandleNPDU passes an NPDU received by the datalink to the network entity.
+// A panic while handling it, a bug triggered by a malformed message, is
+// recovered and returned as an error: one bad message must not stop the
+// datalink's receive loop, nor every device sharing the process.
+func (p *Port) HandleNPDU(dadr bacnet.MAC, sadr bacnet.MAC, buf []byte) (err error) {
 	// TODO: might have to place the incoming message in an input queue for
 	// the network entity
 	logger.Tracef("Port.HandleNPDU(dadr: %v, sadr: %v, ...)", dadr, sadr)
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error(fmt.Sprintf("port %d: panic handling NPDU % x: %v\n%s", p.ID, buf, r, debug.Stack()))
+			err = fmt.Errorf("%w: %v", ErrPanic, r)
+		}
+	}()
 	return p.networkEntity.NUnitDataIndication(p, dadr, sadr, buf)
 }
+
+// ErrPanic is returned for a message whose handling panicked.
+var ErrPanic = errors.New("panic while handling a message")
 
 func (p *Port) ToDataLink(npdu *NPDU, destMAC []byte) error {
 	data, err := npdu.MarshalBinary()
