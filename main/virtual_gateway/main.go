@@ -1,7 +1,9 @@
 // Command virtual_gateway runs a BACnet/IP router with a virtual network
 // behind it (ASHRAE 135 Annex H). The virtual network holds simulated
 // devices, each with an Analog Input whose value changes over time and is
-// published with COV notifications and logged by a Trend Log, and a writable
+// published with COV notifications, logged by a Trend Log and alarmed above
+// 21.5 and below 18.5 °C (clients write the Recipient_List of Notification
+// Class 1 to receive the alarms), and a writable
 // Analog Value setpoint whose Present_Value is read from and written to the
 // simulated field device.
 //
@@ -145,14 +147,27 @@ func main() {
 		instance := uint32(*first) + uint32(i) //nolint:gosec
 		name := fmt.Sprintf("Virtual Sensor %d", instance)
 		vd, err := vnet.AddDevice(gateway.VirtualDeviceConfig{
-			Device:    newDevice(instance, name, "Virtual sensor"),
-			EnableCOV: true,
+			Device:       newDevice(instance, name, "Virtual sensor"),
+			EnableCOV:    true,
+			EnableEvents: true,
 		})
 		if err != nil {
 			log.Fatalf("add virtual device %d: %v", instance, err)
 		}
+		// Alarms of the device: a Notification Class whose Recipient_List
+		// clients write, and a high and low limit on the temperature.
+		alarms := objectmodel.NewNotificationClass(1, "Alarms", [3]uint8{100, 100, 200}, [3]bool{true, true, false})
+		if err := vd.AddObject(alarms); err != nil {
+			log.Fatalf("add object to device %d: %v", instance, err)
+		}
 		temp := objectmodel.NewAnalogInputObject(1, "Temperature", bacnet.DegreesCelsius)
 		temp.SetPresentValue(20)
+		if err := objectmodel.EnableIntrinsicReporting(temp, objectmodel.EventConfig{
+			NotificationClass: 1, EventEnable: [3]bool{true, true, true}, NotifyType: bacnet.NotifyAlarm,
+			HighLimit: 21.5, LowLimit: 18.5, Deadband: 0.3, HighLimitEnable: true, LowLimitEnable: true,
+		}); err != nil {
+			log.Fatalf("alarms of device %d: %v", instance, err)
+		}
 		if err := vd.AddObject(temp); err != nil {
 			log.Fatalf("add object to device %d: %v", instance, err)
 		}

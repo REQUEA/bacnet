@@ -31,6 +31,7 @@ type ObjectBase struct {
 	covProperties []bacnet.PropertyIdentifier
 	rel           reliabilityState
 	watchers      []func(bacnet.PropertyIdentifier)
+	events        *eventReporter // intrinsic reporting, nil if not enabled
 }
 
 // boundProperty is implemented by properties that report to the object

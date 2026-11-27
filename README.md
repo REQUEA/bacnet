@@ -187,6 +187,38 @@ trend, err := objectmodel.NewTrendLog(1, "Temperature log", objectmodel.TrendLog
   history read from the field device:
   `trend.Append(at, objectmodel.RealDatum(v))`.
 
+## Alarms and events
+
+An object gets intrinsic reporting, and its notifications go to the
+recipients of a Notification Class of the same device:
+
+```go
+alarms := objectmodel.NewNotificationClass(1, "Alarms",
+    [3]uint8{100, 100, 200}, // priorities: to-offnormal, to-fault, to-normal
+    [3]bool{true, true, false}) // acknowledgment required
+d := objectmodel.AllWeek()
+d.Device = &workstation // or d.Address; clients can also write Recipient_List
+_ = alarms.AddRecipient(d)
+
+err := objectmodel.EnableIntrinsicReporting(temp, objectmodel.EventConfig{
+    NotificationClass: 1,
+    EventEnable:       [3]bool{true, true, true},
+    HighLimit: 26, LowLimit: 16, Deadband: 0.5,
+    HighLimitEnable: true, LowLimitEnable: true,
+    TimeDelay: 30, // seconds
+})
+```
+
+- Analog objects use OUT_OF_RANGE; binary and multi-state ones
+  CHANGE_OF_STATE with `AlarmValues`. A Reliability other than
+  NO_FAULT_DETECTED puts any of them in FAULT.
+- The value is evaluated when it changes through `CheckAndNotifyCOV` or a
+  client's WriteProperty, and when Reliability changes.
+- `RegisterEventServices` (`EnableEvents` for a virtual device) adds
+  AcknowledgeAlarm and GetEventInformation. A client receives notifications
+  with `SetEventNotificationCallback`, and calls `AcknowledgeAlarm` and
+  `GetEventInformation`.
+
 See [docs/object-model.md](docs/object-model.md) for the complete object model
 documentation.
 

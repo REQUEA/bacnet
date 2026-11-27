@@ -34,6 +34,7 @@ type ObjectDatabase struct {
 	remoteCache  *RemoteDeviceCache
 	// services are the services marked with MarkServiceSupported.
 	services []bacnet.BACnetServicesSupported
+	sink     EventSink
 }
 
 // compile-time check
@@ -151,7 +152,22 @@ func (db *ObjectDatabase) AddDevice(device *Device) error {
 	for _, s := range db.services {
 		devObj.markServiceSupported(s)
 	}
+	if db.sink != nil {
+		go device.setEventSink(db.sink)
+	}
 	return nil
+}
+
+// SetEventSink sets the receiver of the event notifications of the
+// database's devices, present and future. The service layer sets it.
+func (db *ObjectDatabase) SetEventSink(s EventSink) {
+	db.mu.Lock()
+	db.sink = s
+	devices := slices.Clone(db.devices)
+	db.mu.Unlock()
+	for _, d := range devices {
+		d.setEventSink(s)
+	}
 }
 
 // MarkServiceSupported sets the bit of s in Protocol_Services_Supported of

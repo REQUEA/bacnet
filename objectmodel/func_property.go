@@ -174,6 +174,7 @@ type (
 	EnumeratedFuncProperty      = FuncProperty[uint32, *encoding.Enumerated]
 	IntegerFuncProperty         = FuncProperty[int32, *encoding.Integer]
 	CharacterStringFuncProperty = FuncProperty[string, *encoding.CharacterString]
+	BitStringFuncProperty       = FuncProperty[[]bool, *encoding.BitString]
 )
 
 // NewRealFuncProperty returns a REAL property backed by get and set (nil for read-only).
@@ -217,4 +218,30 @@ func NewCharacterStringFuncProperty(get func() (string, error), set func(string)
 	return newFuncProperty(get, set,
 		encoding.NewCharacterString,
 		func(e *encoding.CharacterString) string { return e.Value() })
+}
+
+// NewBitStringFuncProperty returns a BIT STRING property of n bits backed by
+// get and set (nil for read-only). get returns the bits in order; set gets n
+// bits, those a client leaves out being false.
+func NewBitStringFuncProperty(n uint, get func() ([]bool, error), set func([]bool) error) *BitStringFuncProperty {
+	return newFuncProperty(get, set,
+		func(v []bool) *encoding.BitString { return bitString(n, v) },
+		func(e *encoding.BitString) []bool {
+			v := make([]bool, n)
+			for i := range n {
+				v[i] = e.GetBit(i)
+			}
+			return v
+		})
+}
+
+// bitString returns the bit string of n bits holding bits.
+func bitString(n uint, bits []bool) *encoding.BitString {
+	bs := encoding.NewBitStringLen(n)
+	for i, set := range bits {
+		if set && uint(i) < n {
+			bs.SetBit(uint(i))
+		}
+	}
+	return bs
 }

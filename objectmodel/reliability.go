@@ -118,4 +118,7 @@ func (o *ObjectBase) applyReliability() {
 		e.update(func(*encoding.Enumerated) *encoding.Enumerated { return encoding.NewEnumerated(uint32(r)) })
 	}
 	o.SetStatusFlag(bacnet.StatusFlagFault, r != bacnet.ReliabilityNoFaultDetected)
+	if rep := o.reporter(); rep != nil {
+		go rep.evaluate() // it reads Reliability, whose lock is held
+	}
 }

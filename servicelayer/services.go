@@ -50,6 +50,7 @@ func NewServiceHandler(ae *applicationlayer.ApplicationEntity, db *objectmodel.O
 	sh.RegisterConfirmedService(bacnet.ConfirmedServiceChoiceDeviceCommunicationControl, &DeviceCommunicationControlService{sh})
 	sh.RegisterConfirmedService(bacnet.ConfirmedServiceChoiceReinitializeDevice, &ReinitializeDeviceService{sh})
 	ae.SetServiceLayer(sh)
+	db.SetEventSink(sh.handleEvent)
 	return sh
 }
 
