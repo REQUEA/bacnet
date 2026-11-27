@@ -59,3 +59,28 @@ func TestRouterRemoteBroadcastToDirectNetwork(t *testing.T) {
 		t.Errorf("got %v, want the APDU with SNET and without DNET", n)
 	}
 }
+
+// A routed NPDU is forwarded with its hop count decremented, and discarded
+// when it arrives with a hop count of 0 or reaches 0.
+func TestRouterHopCount(t *testing.T) {
+	a := newTestNet(t, 1, 1001)
+	b := newTestNet(t, 2, 1002)
+	r := newTestRouter(t, a, b)
+	r.Start()
+	expectNetMsg(t, a.rx, IAmRouterToNetwork)
+	expectNetMsg(t, b.rx, IAmRouterToNetwork)
+
+	broadcast := func(hops byte) *NPDU {
+		n := NewNPDU().SetDest(&bacnet.BACnetAddress{Network: bacnet.BroadcastDNET})
+		n.HopCount = hops
+		return n
+	}
+	a.send(t, broadcast(0))
+	a.send(t, broadcast(1))
+	b.rx.expectNone(t)
+
+	a.send(t, broadcast(2))
+	if n := b.rx.expect(t); n.HopCount != 1 {
+		t.Errorf("hop count %d, want 1", n.HopCount)
+	}
+}
