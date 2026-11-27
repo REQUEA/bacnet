@@ -140,7 +140,7 @@ func (rd *RouterDevice) UpdateNetworkPorts() {
 		if _, ok := rd.ports[p.ID]; ok {
 			continue
 		}
-		np, name, err := networkPortFor(p)
+		np, name, err := networkPortFor(rd.gateway.router, p)
 		if err != nil {
 			logger.Error("gateway: router port ", p.ID, ": ", err)
 			continue
@@ -169,9 +169,9 @@ func (rd *RouterDevice) announce() {
 	}
 }
 
-// networkPortFor builds the Network_Port object of router port p, and
+// networkPortFor builds the Network_Port object of port p of router, and
 // returns its name.
-func networkPortFor(p *networklayer.Port) (*objectmodel.NetworkPortObject, string, error) {
+func networkPortFor(router *networklayer.RouterNetworkEntity, p *networklayer.Port) (*objectmodel.NetworkPortObject, string, error) {
 	dl := p.DatalinkPort()
 	typer, ok := dl.(linklayer.NetworkTyper)
 	if !ok {
@@ -191,5 +191,19 @@ func networkPortFor(p *networklayer.Port) (*objectmodel.NetworkPortObject, strin
 		addr, udpPort := ip.Address()
 		np.SetIPv4(addr, ip.SubnetMask(), uint16(udpPort), bacnet.IPModeNormal) //nolint:gosec // UDP port
 	}
+	np.SetRoutingTable(func() []objectmodel.RouterEntry {
+		var entries []objectmodel.RouterEntry
+		for _, r := range router.Routes() {
+			if r.PortID != p.ID {
+				continue
+			}
+			status := objectmodel.RouterAvailable
+			if r.Busy {
+				status = objectmodel.RouterBusy
+			}
+			entries = append(entries, objectmodel.RouterEntry{Network: r.Network, MAC: r.NextHop, Status: status})
+		}
+		return entries
+	})
 	return np, name, nil
 }

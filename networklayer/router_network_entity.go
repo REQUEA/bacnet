@@ -1126,3 +1126,32 @@ func (e *RouterNetworkEntity) setBusy(
 	}
 	return changed
 }
+
+// Route is a network the router reaches through another router.
+type Route struct {
+	Network bacnet.NetworkNumber
+	// PortID is the port the next router is on.
+	PortID int
+	// NextHop is the next router's MAC address, empty if not known (a route
+	// set by Initialize-Routing-Table).
+	NextHop []byte
+	// Busy is set while the next router reports that it is congested.
+	Busy bool
+}
+
+// Routes returns the routes the router has learned, in network number
+// order. Directly connected networks are not listed.
+func (e *RouterNetworkEntity) Routes() []Route {
+	table := e.routesSnapshot()
+	now := e.now()
+	routes := make([]Route, 0, len(table))
+	for _, dnet := range slices.Sorted(maps.Keys(table)) {
+		entry := table[dnet]
+		r := Route{Network: dnet, PortID: entry.Port.ID, Busy: entry.Busy(now)}
+		if entry.NextHop != nil {
+			r.NextHop = bytes.Clone(entry.NextHop.GetBytes())
+		}
+		routes = append(routes, r)
+	}
+	return routes
+}
