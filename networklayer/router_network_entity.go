@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -248,7 +249,6 @@ func (e *RouterNetworkEntity) Start() {
 }
 
 func (e *RouterNetworkEntity) route() {
-routeloop:
 	for {
 		var npdu *NPDU
 		var ok bool
@@ -263,57 +263,75 @@ routeloop:
 			}
 		}
 		e.routingCond.L.Unlock()
-		logger.Trace("routing NPDU ", npdu)
-		if npdu.Destination.Network == bacnet.BroadcastDNET {
-			logger.Trace("npdu for broadcast DNET")
+		e.routeNPDU(npdu)
+	}
+}
+
+// routeNPDU sends an NPDU on toward its destination. A panic, a bug
+// triggered by a malformed message, is recovered so that the routing
+// goroutine keeps running.
+func (e *RouterNetworkEntity) routeNPDU(npdu *NPDU) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error(fmt.Sprintf("panic routing NPDU %v: %v\n%s", npdu, r, debug.Stack()))
+		}
+	}()
+	logger.Trace("routing NPDU ", npdu)
+	if npdu.Destination.Network == bacnet.BroadcastDNET {
+		logger.Trace("npdu for broadcast DNET")
+		npdu.HopCount--
+		if npdu.HopCount > 0 {
+			// Broadcast on all ports except the one the NPDU arrived on
+			// (none for a locally originated NPDU). SNET cannot be used to
+			// tell: it names the originator's network, which may be
+			// further away.
+			for _, p := range e.portsSnapshot() {
+				if p != npdu.arrivalPort {
+					logger.Trace("passing npdu to port ", p.Dnet)
+					err := p.Broadcast(npdu)
+					if err != nil {
+						logger.Error("error sending to datalink: ", err)
+					}
+				}
+			}
+		}
+	} else {
+		logger.Trace("npdu for network ", npdu.Destination.Network)
+		dnet := npdu.Destination.Network
+		for _, p := range e.portsSnapshot() {
+			if p.Dnet == dnet {
+				logger.Trace("routing to directly connected network ", npdu.Destination.Network)
+				dstMac := npdu.Destination.Mac
+				npdu.SetIsDestPresent(false)
+				var err error
+				if dstMac == nil || len(dstMac.GetBytes()) == 0 {
+					// DLEN 0: a broadcast on network DNET (ASHRAE 135, 6.2.2).
+					err = p.Broadcast(npdu)
+				} else {
+					err = p.ToDataLink(npdu, dstMac.GetBytes())
+				}
+				if err != nil {
+					logger.Error("error sending to datalink: ", err)
+				}
+				return
+			}
+		}
+		dest, ok := e.lookupRoute(dnet)
+		if ok && dest.Busy(e.now()) {
+			logger.Trace("route to DNET ", dnet, " is busy")
+			e.reject(npdu, RejectReasonRouterBusy, dnet)
+		} else if ok {
 			npdu.HopCount--
 			if npdu.HopCount > 0 {
-				// Broadcast on all ports except the one the NPDU arrived on
-				// (none for a locally originated NPDU). SNET cannot be used to
-				// tell: it names the originator's network, which may be
-				// further away.
-				for _, p := range e.portsSnapshot() {
-					if p != npdu.arrivalPort {
-						logger.Trace("passing npdu to port ", p.Dnet)
-						err := p.Broadcast(npdu)
-						if err != nil {
-							logger.Error("error sending to datalink: ", err)
-						}
-					}
+				logger.Trace("routing to next router for network ", dest.Port.Dnet)
+				err := dest.Port.ToDataLink(npdu, dest.NextHop.GetBytes())
+				if err != nil {
+					logger.Error("error sending to datalink: ", err)
 				}
 			}
 		} else {
-			logger.Trace("npdu for network ", npdu.Destination.Network)
-			dnet := npdu.Destination.Network
-			for _, p := range e.portsSnapshot() {
-				if p.Dnet == dnet {
-					logger.Trace("routing to directly connected network ", npdu.Destination.Network)
-					dstMac := npdu.Destination.Mac
-					npdu.SetIsDestPresent(false)
-					err := p.ToDataLink(npdu, dstMac.GetBytes())
-					if err != nil {
-						logger.Error("error sending to datalink: ", err)
-					}
-					continue routeloop
-				}
-			}
-			dest, ok := e.lookupRoute(dnet)
-			if ok && dest.Busy(e.now()) {
-				logger.Trace("route to DNET ", dnet, " is busy")
-				e.reject(npdu, RejectReasonRouterBusy, dnet)
-			} else if ok {
-				npdu.HopCount--
-				if npdu.HopCount > 0 {
-					logger.Trace("routing to next router for network ", dest.Port.Dnet)
-					err := dest.Port.ToDataLink(npdu, dest.NextHop.GetBytes())
-					if err != nil {
-						logger.Error("error sending to datalink: ", err)
-					}
-				}
-			} else {
-				logger.Trace("no route for DNET ", npdu.Destination.Network)
-				e.rejectNoRoute(npdu)
-			}
+			logger.Trace("no route for DNET ", npdu.Destination.Network)
+			e.rejectNoRoute(npdu)
 		}
 	}
 }
@@ -331,9 +349,7 @@ func (e *RouterNetworkEntity) schedule(priority int, npdu *NPDU) error {
 }
 
 func (e *RouterNetworkEntity) NUnitDataIndication(sport *Port, dadr bacnet.MAC, sadr bacnet.MAC, buf []byte) error {
-	if buf[0] != uint8(Version1) {
-		return fmt.Errorf("incorrect bacnet version: %d", buf[0])
-	}
+	// UnmarshalBinary rejects an empty NPDU or a wrong version.
 	npdu := &NPDU{}
 	err := npdu.UnmarshalBinary(buf)
 	if err != nil {
