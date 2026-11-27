@@ -241,20 +241,31 @@ func (o *DeviceObject) removeFromObjectList(id *encoding.BACnetObjectIdentifier)
 // so that the types of the objects the device holds are always listed.
 // Proprietary types, beyond the bit string, are left out.
 func (o *DeviceObject) markObjectTypeSupported(t bacnet.ObjectType) {
-	p, ok := o.GetProperty(bacnet.ProtocolObjectTypesSupported).(*BitStringProperty)
+	o.setSupportedBit(bacnet.ProtocolObjectTypesSupported, uint(t))
+}
+
+// markServiceSupported sets the bit of s in Protocol_Services_Supported.
+func (o *DeviceObject) markServiceSupported(s bacnet.BACnetServicesSupported) {
+	o.setSupportedBit(bacnet.ProtocolServicesSupported, uint(s))
+}
+
+// setSupportedBit sets a bit of the bit string property id, replacing it by
+// an updated copy. Bits beyond the bit string are left out.
+func (o *DeviceObject) setSupportedBit(id bacnet.PropertyIdentifier, bit uint) {
+	p, ok := o.GetProperty(id).(*BitStringProperty)
 	if !ok {
 		return
 	}
 	p.update(func(old *encoding.BitString) *encoding.BitString {
-		if uint(t) >= old.Len() || old.GetBit(uint(t)) {
+		if bit >= old.Len() || old.GetBit(bit) {
 			return old
 		}
 		updated := encoding.NewBitStringLen(old.Len())
-		for bit := range old.Len() {
-			if old.GetBit(bit) {
-				updated.SetBit(bit)
+		for b := range old.Len() {
+			if old.GetBit(b) {
+				updated.SetBit(b)
 			}
 		}
-		return updated.SetBit(uint(t))
+		return updated.SetBit(bit)
 	})
 }

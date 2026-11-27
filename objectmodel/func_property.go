@@ -1,7 +1,9 @@
 package objectmodel
 
 import (
+	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/internal/encoding"
@@ -16,8 +18,18 @@ import (
 // within the client's APDU timeout (typically a few seconds): for slow field
 // networks, return a cached value refreshed elsewhere.
 //
-// Errors are reported to the client as DeviceError/OperationalProblem, unless
-// the getter or setter returns an *AccessError to choose the class and code.
+// A getter or setter error other than an *AccessError is taken as a failure
+// to reach the field device. Once the property is added to an object with
+// ObjectBase.SetProperty, such a failure sets the object's Reliability to
+// COMMUNICATION_FAILURE and the FAULT bit of its Status_Flags, until a later
+// call succeeds. Meanwhile reads return the last value the getter returned,
+// so that clients see a value flagged as faulty rather than an error; a read
+// fails only if the getter never succeeded. Writes still fail.
+//
+// Errors are reported to the client as DeviceError/OperationalProblem. A
+// getter or setter returns an *AccessError to choose the class and code
+// instead; such an error is the application's answer, not a communication
+// failure, and leaves Reliability unchanged.
 //
 // Use the typed constructors (NewRealFuncProperty, ...).
 type FuncProperty[V any, E encoding.Marshalable] struct {
@@ -25,6 +37,10 @@ type FuncProperty[V any, E encoding.Marshalable] struct {
 	set    func(V) error
 	encode func(V) E
 	decode func(E) V
+
+	mu    sync.Mutex
+	owner *ObjectBase
+	last  *V // last value the getter returned
 }
 
 func newFuncProperty[V any, E encoding.Marshalable](
@@ -36,22 +52,73 @@ func newFuncProperty[V any, E encoding.Marshalable](
 	return &FuncProperty[V, E]{get: get, set: set, encode: encode, decode: decode}
 }
 
-// Get calls the getter.
-func (p *FuncProperty[V, E]) Get() (V, error) { return p.get() }
+func (p *FuncProperty[V, E]) bind(o *ObjectBase) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.owner = o
+}
+
+// isCommunicationFailure reports whether err is a failure to reach the
+// field device, rather than an answer chosen by the application.
+func isCommunicationFailure(err error) bool {
+	var ae *AccessError
+	return err != nil && !errors.As(err, &ae)
+}
+
+// report passes the result of a getter or setter call to the object holding
+// the property.
+func (p *FuncProperty[V, E]) report(err error) {
+	p.mu.Lock()
+	owner := p.owner
+	p.mu.Unlock()
+	if owner != nil && (err == nil || isCommunicationFailure(err)) {
+		owner.communicationResult(p, err == nil)
+	}
+}
+
+// Get calls the getter and returns its result, error included.
+func (p *FuncProperty[V, E]) Get() (V, error) {
+	v, err := p.get()
+	p.report(err)
+	if err == nil {
+		p.mu.Lock()
+		p.last = &v
+		p.mu.Unlock()
+	}
+	return v, err
+}
+
+// read calls the getter. On a communication failure of a property held by
+// an object, it returns the last value read, if there is one.
+func (p *FuncProperty[V, E]) read() (V, error) {
+	v, err := p.Get()
+	if !isCommunicationFailure(err) {
+		return v, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.owner != nil && p.last != nil {
+		return *p.last, nil
+	}
+	return v, err
+}
 
 // Set calls the setter. It fails if the property is read-only.
 func (p *FuncProperty[V, E]) Set(v V) error {
 	if p.set == nil {
 		return NewAccessError(bacnet.PropertyError, bacnet.WriteAccessDenied, nil)
 	}
-	return p.set(v)
+	err := p.set(v)
+	p.report(err)
+	return err
 }
 
 // GetValue returns the current value in its encoding type, like
-// PropertyBase.GetValue. If the getter fails it returns the zero value: use
-// Get or MarshalValue to see the error.
+// PropertyBase.GetValue. During a communication failure it returns the last
+// value read; if the getter fails otherwise, or never succeeded, it returns
+// the zero value: use Get or MarshalValue to see the error.
 func (p *FuncProperty[V, E]) GetValue() any {
-	v, err := p.get()
+	v, err := p.read()
 	if err != nil {
 		var zero V
 		v = zero
@@ -75,7 +142,7 @@ func (p *FuncProperty[V, E]) SetValue(v any) error {
 func (p *FuncProperty[V, E]) IsWritable() bool { return p.set != nil }
 
 func (p *FuncProperty[V, E]) MarshalValue() ([]byte, error) {
-	v, err := p.get()
+	v, err := p.read()
 	if err != nil {
 		return nil, asAccessError(err, bacnet.DeviceError, bacnet.OperationalProblem)
 	}
@@ -92,7 +159,7 @@ func (p *FuncProperty[V, E]) UnmarshalValue(data []byte) error {
 	if _, err := e.Unmarshal(data); err != nil {
 		return NewAccessError(bacnet.PropertyError, bacnet.InvalidDataType, err)
 	}
-	if err := p.set(p.decode(e)); err != nil {
+	if err := p.Set(p.decode(e)); err != nil {
 		return asAccessError(err, bacnet.DeviceError, bacnet.OperationalProblem)
 	}
 	return nil

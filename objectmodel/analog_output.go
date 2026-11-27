@@ -106,15 +106,6 @@ func (av *AnalogValueObject) OnPresentValueChange(f func()) error {
 	return nil
 }
 
-// addStatusProperties adds Status_Flags, Event_State and Out_Of_Service, which
-// the input, output and value object types all have.
-func addStatusProperties(o *ObjectBase) {
-	p := o.properties
-	p[bacnet.StatusFlags] = NewStatusFlagsProperty()
-	p[bacnet.EventState] = NewEnumeratedProperty(true, uint32(bacnet.EventStateNormal))
-	p[bacnet.OutOfService] = NewBooleanProperty(false, false)
-}
-
 func newReal(v float32) *encoding.Real {
 	r := &encoding.Real{}
 	r.SetValue(v)

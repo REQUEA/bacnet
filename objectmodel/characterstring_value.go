@@ -18,9 +18,7 @@ func NewCharacterStringValueObject(
 	csv := &CharacterStringValueObject{ObjectBase: NewObjectBase(bacnet.CharacterstringValue, instanceID, name)}
 	p := csv.properties
 	p[bacnet.PresentValue] = NewCharacterStringProperty(false, initialValue)
-	p[bacnet.StatusFlags] = NewStatusFlagsProperty()
-	p[bacnet.EventState] = NewEnumeratedProperty(true, uint32(bacnet.EventStateNormal))
-	p[bacnet.OutOfService] = NewBooleanProperty(false, false)
+	addStatusProperties(csv.ObjectBase)
 	csv.SetCOVProperties(bacnet.PresentValue, bacnet.StatusFlags)
 	return csv
 }
