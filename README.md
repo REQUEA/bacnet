@@ -165,6 +165,28 @@ func NewMeter(instance uint32, name string, read func() (uint64, error)) *Meter 
 `ObjectBase` provides Object_Identifier, Object_Name and Object_Type, computes
 Property_List from the properties present, and is safe for concurrent use.
 
+## Trend logs
+
+A Trend Log keeps a history of a property of another object of the device,
+which clients read with ReadRange:
+
+```go
+trend, err := objectmodel.NewTrendLog(1, "Temperature log", objectmodel.TrendLogConfig{
+    BufferSize:  1000,
+    LoggingType: bacnet.LoggingCOV, // or LoggingPolled with LogInterval, then trend.Start()
+    Object:      temp,
+    Property:    bacnet.PresentValue,
+    Enable:      true,
+})
+```
+
+- A COV log records each change reported with `CheckAndNotifyCOV`, or made
+  by a client's WriteProperty. A numeric Present_Value is recorded once it
+  has moved by the object's COV_Increment.
+- Without `Object`, the application adds the records itself, for example
+  history read from the field device:
+  `trend.Append(at, objectmodel.RealDatum(v))`.
+
 See [docs/object-model.md](docs/object-model.md) for the complete object model
 documentation.
 

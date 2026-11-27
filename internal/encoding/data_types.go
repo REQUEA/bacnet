@@ -1164,6 +1164,32 @@ func DecodeApplicationValues(b []byte) ([]any, error) {
 	return values, nil
 }
 
+// ApplicationToContext re-encodes b, a single application-tagged primitive
+// value, with context tag number tag (below 15), as a CHOICE alternative of
+// the same type is encoded. A BOOLEAN gets its content octet (20.2.3).
+func ApplicationToContext(b []byte, tag uint) ([]byte, error) {
+	if tag >= 15 {
+		return nil, fmt.Errorf("context tag %d: only tags below 15 are supported", tag)
+	}
+	if len(b) == 0 || b[0]&classMask != 0 {
+		return nil, ErrNotApplicationTagged
+	}
+	n, err := applicationValueLen(b)
+	if err != nil {
+		return nil, err
+	}
+	if n != len(b) {
+		return nil, fmt.Errorf("%d octets after the value", len(b)-n)
+	}
+	header := byte(tag)<<tagNumberShift | classMask
+	if (b[0]&tagNumberMask)>>tagNumberShift == applicationTagBoolean {
+		return []byte{header | 1, b[0] & lvtMask}, nil
+	}
+	out := slices.Clone(b)
+	out[0] = header | b[0]&lvtMask
+	return out, nil
+}
+
 // applicationValueLen returns the number of octets of the application-tagged
 // value b starts with.
 func applicationValueLen(b []byte) (int, error) {

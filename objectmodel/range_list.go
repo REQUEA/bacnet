@@ -11,7 +11,8 @@ import (
 
 // RangeListObject is a BACnet object whose Log_Buffer property stores an
 // ordered list of records, each raw application-tagged bytes, and is read
-// with ReadRange (ASHRAE 135, 15.8). It is useful for trending and logging.
+// with ReadRange (ASHRAE 135, 15.8). It has none of the other properties of a
+// Trend Log: use TrendLog for one.
 type RangeListObject struct {
 	*ObjectBase
 	listProp *RangeListProperty
@@ -83,6 +84,28 @@ func (p *RangeListProperty) append(at time.Time, item []byte) {
 	}
 	p.records = append(p.records, rangeRecord{seq: p.lastSeq, at: at, data: slices.Clone(item)})
 	p.trim()
+}
+
+// count returns the number of records in the list.
+func (p *RangeListProperty) count() int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return len(p.records)
+}
+
+// total returns the sequence number of the last record appended, 0 if none
+// was.
+func (p *RangeListProperty) total() uint32 {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.lastSeq
+}
+
+// purge removes every record. Sequence numbers keep counting.
+func (p *RangeListProperty) purge() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.records = nil
 }
 
 // trim drops the oldest records beyond the buffer size. p.mu is held.

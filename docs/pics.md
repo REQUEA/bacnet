@@ -37,6 +37,7 @@ Server side, by every virtual device and the router device:
 | DM-RD-B | ReinitializeDevice, with an optional password and an application handler |
 | NM-RC-B | the router: Who-Is-Router-To-Network, I-Am-Router-To-Network, Initialize-Routing-Table(-Ack), Router-Busy/Available, Reject-Message-To-Network, What-Is-Network-Number / Network-Number-Is |
 | GW-VN-B (*to confirm the name and requirements in Annex K*) | virtual networks behind the router, virtual devices, Network_Port objects |
+| T-VMT-I-B (*to confirm*) | Trend Log objects (`objectmodel.TrendLog`), read with ReadRange |
 
 Client side (the `servicelayer` client API): DS-RP-A, DS-RPM-A, DS-WP-A,
 DS-WPM-A, DS-COV-A, DS-COVP-A, DM-DDB-A, DM-DOB-A, DM-DCC-A, DM-RD-A, and
@@ -44,8 +45,9 @@ ReadRange. `ReadProperty`
 decodes primitive values, a whole array or list included; values of a
 constructed type are returned undecoded.
 
-Not supported: alarms and events (AE-*), scheduling (SCHED-*), trending
-(T-*, see the Trend Log note below), time synchronization (DM-TS-*,
+Not supported: alarms and events (AE-*), scheduling (SCHED-*), automated
+trend retrieval (T-ATR-*, which needs the BUFFER_READY notification of
+intrinsic reporting), time synchronization (DM-TS-*,
 DM-UTC-*), object creation and deletion (DM-OCD-*), backup and restore
 (DM-BR-*), file access, private transfer, virtual terminal.
 
@@ -94,6 +96,7 @@ reported.
 | Multi-state Value | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W), Number_Of_States, State_Text; commandable: Priority_Array, Relinquish_Default (W), Current_Command_Priority |
 | Integer Value | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W), Units (W), COV_Increment (W) |
 | CharacterString Value | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W) |
+| Trend Log | Enable (W), Stop_When_Full (W), Buffer_Size, Log_Buffer (ReadRange only), Record_Count (W, 0 only), Total_Record_Count, Logging_Type, Status_Flags, Event_State, Reliability; polled: Log_Interval (W); triggered: Trigger (W); monitoring a property of its device: Log_DeviceObjectProperty |
 | Network Port | Status_Flags, Reliability, Out_Of_Service, Network_Type, Protocol_Level, Network_Number, Network_Number_Quality, MAC_Address, APDU_Length, Link_Speed, Changes_Pending; BACnet/IP ports: BACnet_IP_Mode (NORMAL), IP_Address, IP_Subnet_Mask, BACnet_IP_UDP_Port, IP_Default_Gateway, IP_DNS_Server; router ports: Routing_Table |
 
 Each virtual device has one Network Port (instance 1, Network_Type VIRTUAL).
@@ -150,9 +153,13 @@ ISO 10646 (UTF-8), which includes ANSI X3.4.
 
 To fix or to state in a product's PICS:
 
-1. `NewRangeListObject` holds a Log_Buffer read with ReadRange, but has none
-   of the other required Trend Log properties (Enable, Buffer_Size,
-   Record_Count, Total_Record_Count, Logging_Type, Status_Flags, Event_State,
-   ...): it is not a conformant Trend Log object.
-2. Intrinsic reporting, alarms and events are not implemented: Event_State is
+1. Intrinsic reporting, alarms and events are not implemented: Event_State is
    always NORMAL.
+2. A Trend Log monitors a property of its own device only, and has no
+   Start_Time / Stop_Time, Align_Intervals, Client_COV_Increment or
+   time-change records. *To confirm against 12.25*: the log-status record
+   reserved when a log that stops when full fills up, the error of writing
+   Enable TRUE to a full one (OBJECT / LOG_BUFFER_FULL here), of writing a
+   non-zero Record_Count (PROPERTY / WRITE_ACCESS_DENIED), and of writing
+   Trigger without a monitored property (OBJECT /
+   NOT_CONFIGURED_FOR_TRIGGERED_LOGGING).

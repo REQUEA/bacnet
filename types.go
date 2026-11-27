@@ -752,6 +752,16 @@ const (
 	CommunicationDisableInitiation CommunicationState = 2
 )
 
+// LoggingTypeValue is the Logging_Type of a Trend Log: how it acquires the
+// records of its log (BACnetLoggingType).
+type LoggingTypeValue uint32
+
+const (
+	LoggingPolled    LoggingTypeValue = 0 // at every Log_Interval
+	LoggingCOV       LoggingTypeValue = 1 // when the monitored value changes
+	LoggingTriggered LoggingTypeValue = 2 // when Trigger is written TRUE
+)
+
 // ReinitializedState is the reinitialized-state-of-device parameter of the
 // ReinitializeDevice service.
 type ReinitializedState uint32

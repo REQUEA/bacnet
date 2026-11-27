@@ -30,6 +30,7 @@ type ObjectBase struct {
 	properties    map[bacnet.PropertyIdentifier]Property
 	covProperties []bacnet.PropertyIdentifier
 	rel           reliabilityState
+	watchers      []func(bacnet.PropertyIdentifier)
 }
 
 // boundProperty is implemented by properties that report to the object
@@ -173,4 +174,25 @@ func (o *ObjectBase) propertyList() Property {
 		}
 	}
 	return list
+}
+
+// watch registers f, called with the identifier of each property of o
+// reported changed with PropertyChanged.
+func (o *ObjectBase) watch(f func(bacnet.PropertyIdentifier)) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.watchers = append(o.watchers, f)
+}
+
+// PropertyChanged tells the objects that follow o, such as a Trend Log
+// logging its changes, that property id changed. ServiceHandler.CheckAndNotifyCOV
+// calls it, so an application calling CheckAndNotifyCOV after a change does
+// not call it too.
+func (o *ObjectBase) PropertyChanged(id bacnet.PropertyIdentifier) {
+	o.mu.RLock()
+	watchers := slices.Clone(o.watchers)
+	o.mu.RUnlock()
+	for _, f := range watchers {
+		f(id)
+	}
 }
