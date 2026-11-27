@@ -86,12 +86,12 @@ func TestServerReplyTimeout(t *testing.T) {
 	if abort == nil {
 		t.Fatal("no Abort after APDU_Timeout")
 	}
-	if abort[1] != 7 || abort[2] != uint8(bacnet.AbortApplicationExceededReplyTime) {
+	if abort[1] != 7 || abort[2] != uint8(bacnet.AbortReasonApplicationExceededReplyTime) {
 		t.Errorf("Abort % x, want invoke ID 7 and reason application-exceeded-reply-time", abort)
 	}
 	select {
 	case reason := <-sh.aborted:
-		if reason != uint8(bacnet.AbortApplicationExceededReplyTime) {
+		if reason != uint8(bacnet.AbortReasonApplicationExceededReplyTime) {
 			t.Errorf("abort indication reason %d", reason)
 		}
 	case <-time.After(time.Second):

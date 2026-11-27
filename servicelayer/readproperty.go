@@ -20,16 +20,7 @@ func (s *ReadPropertyService) GetDevice(request []byte) *objectmodel.Device {
 
 func (s *ReadPropertyService) HandleConfServIndication(indication *applicationlayer.APDUIndication) {
 	var req ReadPropertyRequest
-	_, err := req.Unmarshal(indication.Data)
-	if err != nil {
-		logger.Error("could not unmarshal ReadProperty request: ", err)
-		if sendErr := s.serviceHandler.applicationEntity.SendErrorResponse(
-			indication.InvokeID, indication.Source,
-			bacnet.ConfirmedServiceChoiceReadProperty,
-			bacnet.ServicesError, bacnet.ServiceRequestDenied,
-		); sendErr != nil {
-			logger.Error("could not send error response: ", sendErr)
-		}
+	if !s.serviceHandler.decodeRequest(indication, bacnet.ConfirmedServiceChoiceReadProperty, &req) {
 		return
 	}
 	src, _ := s.serviceHandler.resolveObject(req.objectIdentifier.ObjType(), req.objectIdentifier.Instance())
@@ -136,10 +127,14 @@ type ReadPropertyRequest struct {
 
 func (r *ReadPropertyRequest) Unmarshal(buf []byte) ([]byte, error) {
 	remaining := buf
+	seq := sequence{names: []string{"object-identifier", "property-identifier"}}
 	for len(remaining) > 0 {
 		tag, err := encoding.ReadTag(remaining)
 		if err != nil {
 			return remaining, fmt.Errorf("failed to read tag: %w", err)
+		}
+		if err := seq.check(tag); err != nil {
+			return remaining, err
 		}
 		switch tag {
 		case 0:
@@ -160,10 +155,10 @@ func (r *ReadPropertyRequest) Unmarshal(buf []byte) ([]byte, error) {
 			}
 			r.propertyArrayIndex.Set(&arrayIndex)
 		default:
-			return remaining, fmt.Errorf("unexpected tag %v", tag)
+			return remaining, rejectf(bacnet.RejectReasonTooManyArguments, "unexpected tag %d", tag)
 		}
 	}
-	return remaining, nil
+	return remaining, seq.require(0, 1)
 }
 
 func (r *ReadPropertyRequest) Marshal() ([]byte, error) {

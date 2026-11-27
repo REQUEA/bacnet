@@ -171,9 +171,9 @@ func TestConsistencyServerApduAttributeMismatch(t *testing.T) {
 	if abortPDU == nil {
 		t.Fatal("expected server-sent Abort PDU, got none")
 	}
-	if abortPDU[2] != uint8(bacnet.AbortInvalidApduInThisState) {
+	if abortPDU[2] != uint8(bacnet.AbortReasonInvalidApduInThisState) {
 		t.Errorf("expected AbortInvalidApduInThisState (0x%02X), got 0x%02X",
-			uint8(bacnet.AbortInvalidApduInThisState), abortPDU[2])
+			uint8(bacnet.AbortReasonInvalidApduInThisState), abortPDU[2])
 	}
 }
 
@@ -221,9 +221,9 @@ func TestConsistencyClientInconsistentServiceChoice(t *testing.T) {
 	if abortPDU == nil {
 		t.Fatal("expected client-sent Abort PDU, got none")
 	}
-	if abortPDU[2] != uint8(bacnet.AbortInvalidApduInThisState) {
+	if abortPDU[2] != uint8(bacnet.AbortReasonInvalidApduInThisState) {
 		t.Errorf("expected AbortInvalidApduInThisState (0x%02X), got 0x%02X",
-			uint8(bacnet.AbortInvalidApduInThisState), abortPDU[2])
+			uint8(bacnet.AbortReasonInvalidApduInThisState), abortPDU[2])
 	}
 
 	// Future must resolve with ResponseAbort

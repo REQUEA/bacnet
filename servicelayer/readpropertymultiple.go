@@ -20,16 +20,7 @@ func (s *ReadPropertyMultipleService) GetDevice(request []byte) *objectmodel.Dev
 
 func (s *ReadPropertyMultipleService) HandleConfServIndication(indication *applicationlayer.APDUIndication) {
 	var req ReadPropertyMultipleRequest
-	_, err := req.Unmarshal(indication.Data)
-	if err != nil {
-		logger.Error("could not unmarshal ReadPropertyMultiple request: ", err)
-		if sendErr := s.serviceHandler.applicationEntity.SendErrorResponse(
-			indication.InvokeID, indication.Source,
-			bacnet.ConfirmedServiceChoiceReadPropertyMultiple,
-			bacnet.ServicesError, bacnet.ServiceRequestDenied,
-		); sendErr != nil {
-			logger.Error("could not send error response: ", sendErr)
-		}
+	if !s.serviceHandler.decodeRequest(indication, bacnet.ConfirmedServiceChoiceReadPropertyMultiple, &req) {
 		return
 	}
 	ackBytes, err := s.serviceHandler.marshalRPMAck(req.AccessSpecs)
@@ -157,6 +148,9 @@ func (r *ReadPropertyMultipleRequest) Unmarshal(buf []byte) ([]byte, error) {
 		remaining = remaining[1:]
 
 		r.AccessSpecs = append(r.AccessSpecs, spec)
+	}
+	if len(r.AccessSpecs) == 0 {
+		return remaining, missingParameter("list-of-read-access-specifications")
 	}
 	return remaining, nil
 }

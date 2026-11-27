@@ -1,7 +1,10 @@
 package servicelayer
 
 import (
+	"bytes"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/internal/encoding"
@@ -196,4 +199,85 @@ func TestReadRange_UnknownObject(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for unknown object, got nil")
 	}
+}
+
+func TestReadRange_ByTime(t *testing.T) {
+	client, server, serverAddr := makeLoopbackPair(t)
+	ctx, cancel := reqCtx(t)
+	defer cancel()
+
+	t0 := time.Date(2026, 11, 27, 10, 0, 0, 0, time.Local)
+	obj := objectmodel.NewRangeListObject(uint16(bacnet.Trendlog), 57, "Log3")
+	for i := range 4 {
+		obj.AppendRecord(t0.Add(time.Duration(i)*time.Minute), buildUnsignedBytes(uint64(i)))
+	}
+	if err := server.AddObject(server.Device(), obj); err != nil {
+		t.Fatal(err)
+	}
+	ack, err := client.ReadRange(ctx, serverAddr, ReadRangeSpec{
+		ObjType:  uint16(bacnet.Trendlog),
+		Instance: 57,
+		PropID:   bacnet.LogBuffer,
+		ByTime:   &ReadRangeByTime{ReferenceTime: t0.Add(30 * time.Second), Count: 2},
+	})
+	if err != nil {
+		t.Fatalf("ReadRange failed: %v", err)
+	}
+	want := slices.Concat(buildUnsignedBytes(1), buildUnsignedBytes(2))
+	if ack.ItemCount != 2 || !bytes.Equal(ack.ItemData, want) || ack.FirstItem || ack.LastItem ||
+		!ack.FirstSequenceNumber.Present() || ack.FirstSequenceNumber.Get().Value() != 2 {
+		t.Errorf("ack %+v, want the records numbered 2 and 3", ack)
+	}
+}
+
+func TestReadRangeErrors(t *testing.T) {
+	sh, mock := makeTestSetup()
+	obj := objectmodel.NewRangeListObject(uint16(bacnet.Trendlog), 1, "Log")
+	obj.AppendItem(buildUnsignedBytes(1))
+	if err := sh.AddObject(sh.Device(), obj); err != nil {
+		t.Fatal(err)
+	}
+	readRange := func(id uint, propID bacnet.PropertyIdentifier, edit func(*ReadRangeRequest)) []byte {
+		var req ReadRangeRequest
+		req.objectIdentifier.SetFromValues(uint16(bacnet.Trendlog), 1)
+		req.propertyIdentifier.SetValue(uint32(propID))
+		var p byPosition
+		p.referenceIndex.SetValue(1)
+		p.count.SetValue(1)
+		req.rangeByPosition.Set(&p)
+		if edit != nil {
+			edit(&req)
+		}
+		injectAndWait(sh, buildConfirmedServiceAPDU(id, bacnet.ConfirmedServiceChoiceReadRange, marshalRequest(t, &req)))
+		return lastPDU(t, mock)
+	}
+
+	readRange(1, bacnet.ObjectName, nil)
+	expectError(t, mock, bacnet.ServicesError, bacnet.PropertyIsNotAList)
+	readRange(2, bacnet.LogBuffer, func(r *ReadRangeRequest) {
+		i := &encoding.Unsigned{}
+		i.SetValue(1)
+		r.propertyArrayIndex.Set(i)
+	})
+	expectError(t, mock, bacnet.PropertyError, bacnet.PropertyIsNotAnArray)
+	pdu := readRange(3, bacnet.LogBuffer, func(r *ReadRangeRequest) { r.rangeByPosition.Get().count.SetValue(0) })
+	if !bytes.Equal(pdu, []byte{0x60, 3, byte(bacnet.RejectReasonParameterOutOfRange)}) {
+		t.Errorf("count 0: reply % x, want Reject parameter-out-of-range", pdu)
+	}
+	pdu = readRange(4, bacnet.LogBuffer, func(r *ReadRangeRequest) {
+		var bt byTime
+		bt.count.SetValue(1) // the zero date: year 1900, month 0
+		r.rangeByPosition = encoding.Optional[*byPosition]{}
+		r.rangeByTime.Set(&bt)
+	})
+	if !bytes.Equal(pdu, []byte{0x60, 4, byte(bacnet.RejectReasonParameterOutOfRange)}) {
+		t.Errorf("unusable reference time: reply % x, want Reject parameter-out-of-range", pdu)
+	}
+
+	// The log buffer is read only with ReadRange.
+	var rp ReadPropertyRequest
+	rp.objectIdentifier.SetFromValues(uint16(bacnet.Trendlog), 1)
+	rp.propertyIdentifier.SetValue(uint32(bacnet.LogBuffer))
+	injectAndWait(sh, buildConfirmedServiceAPDU(5, bacnet.ConfirmedServiceChoiceReadProperty, marshalRequest(t, &rp)))
+	expectError(t, mock, bacnet.PropertyError, bacnet.ReadAccessDenied)
 }

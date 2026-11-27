@@ -222,7 +222,7 @@ func (s *ClientTransactionIdleState) HandleComplexAckPdu(
 		abortHeader := &AbortHeader{
 			SentByServer: false,
 			InvokeID:     uint8(header.InvokeID), //nolint:gosec
-			AbortReason:  uint8(bacnet.AbortInvalidApduInThisState),
+			AbortReason:  uint8(bacnet.AbortReasonInvalidApduInThisState),
 		}
 		abortBytes, err := abortHeader.Marshal()
 		if err != nil {
@@ -480,7 +480,7 @@ func (s *ClientTransactionSegmentedRequestState) HandleSimpleAckPdu(
 		header := &AbortHeader{
 			SentByServer: false,
 			InvokeID:     uint8(tr.ID.InvokeID), //nolint:gosec
-			AbortReason:  uint8(bacnet.AbortInvalidApduInThisState),
+			AbortReason:  uint8(bacnet.AbortReasonInvalidApduInThisState),
 		}
 		abortBytes, err := header.Marshal()
 		if err != nil {
@@ -545,7 +545,7 @@ func (s *ClientTransactionSegmentedRequestState) HandleComplexAckPdu(
 			abortHeader := &AbortHeader{
 				SentByServer: false,
 				InvokeID:     uint8(tr.ID.InvokeID), //nolint:gosec
-				AbortReason:  uint8(bacnet.AbortInvalidApduInThisState),
+				AbortReason:  uint8(bacnet.AbortReasonInvalidApduInThisState),
 			}
 			abortBytes, err := abortHeader.Marshal()
 			if err != nil {
@@ -581,7 +581,7 @@ func (s *ClientTransactionSegmentedRequestState) HandleComplexAckPdu(
 			abortHeader := &AbortHeader{
 				SentByServer: false,
 				InvokeID:     uint8(tr.ID.InvokeID), //nolint:gosec
-				AbortReason:  uint8(bacnet.AbortInvalidApduInThisState),
+				AbortReason:  uint8(bacnet.AbortReasonInvalidApduInThisState),
 			}
 			abortBytes, err := abortHeader.Marshal()
 			if err != nil {
@@ -613,7 +613,7 @@ func (s *ClientTransactionSegmentedRequestState) HandleErrorPdu(indication *netw
 		abortHeader := &AbortHeader{
 			SentByServer: false,
 			InvokeID:     uint8(tr.ID.InvokeID), //nolint:gosec
-			AbortReason:  uint8(bacnet.AbortInvalidApduInThisState),
+			AbortReason:  uint8(bacnet.AbortReasonInvalidApduInThisState),
 		}
 		abortBytes, err := abortHeader.Marshal()
 		if err != nil {
@@ -697,7 +697,7 @@ func (s *ClientTransactionSegmentedConfState) HandleSimpleAckPdu(
 	abortHeader := &AbortHeader{
 		SentByServer: false,
 		InvokeID:     uint8(tr.ID.InvokeID), //nolint:gosec
-		AbortReason:  uint8(bacnet.AbortInvalidApduInThisState),
+		AbortReason:  uint8(bacnet.AbortReasonInvalidApduInThisState),
 	}
 	abortBytes, err := abortHeader.Marshal()
 	if err != nil {
@@ -727,7 +727,7 @@ func (s *ClientTransactionSegmentedConfState) HandleComplexAckPdu(
 			abortHeader := &AbortHeader{
 				SentByServer: false,
 				InvokeID:     uint8(tr.ID.InvokeID), //nolint:gosec
-				AbortReason:  uint8(bacnet.AbortInvalidApduInThisState),
+				AbortReason:  uint8(bacnet.AbortReasonInvalidApduInThisState),
 			}
 			abortBytes, err := abortHeader.Marshal()
 			if err != nil {
@@ -873,7 +873,7 @@ func (s *ClientTransactionSegmentedConfState) HandleComplexAckPdu(
 		abortHeader := &AbortHeader{
 			SentByServer: false,
 			InvokeID:     uint8(tr.ID.InvokeID), //nolint:gosec
-			AbortReason:  uint8(bacnet.AbortInvalidApduInThisState),
+			AbortReason:  uint8(bacnet.AbortReasonInvalidApduInThisState),
 		}
 		abortBytes, err := abortHeader.Marshal()
 		if err != nil {
@@ -903,7 +903,7 @@ func (s *ClientTransactionSegmentedConfState) HandleErrorPdu(
 	abortHeader := &AbortHeader{
 		SentByServer: false,
 		InvokeID:     uint8(tr.ID.InvokeID), //nolint:gosec
-		AbortReason:  uint8(bacnet.AbortInvalidApduInThisState),
+		AbortReason:  uint8(bacnet.AbortReasonInvalidApduInThisState),
 	}
 	abortBytes, err := abortHeader.Marshal()
 	if err != nil {
@@ -931,7 +931,7 @@ func (s *ClientTransactionSegmentedConfState) HandleRejectPdu(
 	abortHeader := &AbortHeader{
 		SentByServer: false,
 		InvokeID:     uint8(tr.ID.InvokeID), //nolint:gosec
-		AbortReason:  uint8(bacnet.AbortInvalidApduInThisState),
+		AbortReason:  uint8(bacnet.AbortReasonInvalidApduInThisState),
 	}
 	abortBytes, err := abortHeader.Marshal()
 	if err != nil {
@@ -956,7 +956,7 @@ func (s *ClientTransactionSegmentedConfState) HandleSegmentAckPdu(indication *ne
 	abortHeader := &AbortHeader{
 		SentByServer: false,
 		InvokeID:     uint8(tr.ID.InvokeID), //nolint:gosec
-		AbortReason:  uint8(bacnet.AbortInvalidApduInThisState),
+		AbortReason:  uint8(bacnet.AbortReasonInvalidApduInThisState),
 	}
 	abortBytes, err := abortHeader.Marshal()
 	if err != nil {
