@@ -15,12 +15,20 @@ type reliabilityState struct {
 	// failing holds the function-backed properties whose last getter or
 	// setter call failed.
 	failing map[any]struct{}
+	// outOfService is the value of Out_Of_Service. While it is true,
+	// Reliability is simulated, the value clients write.
+	outOfService bool
+	simulated    bacnet.ReliabilityValue
 }
 
-// value returns the Reliability these values give: the application's value
-// if it reports a fault, otherwise COMMUNICATION_FAILURE while a
-// function-backed property fails.
+// value returns the Reliability these values give: the simulated value while
+// the object is out of service; otherwise the application's value if it
+// reports a fault, or else COMMUNICATION_FAILURE while a function-backed
+// property fails.
 func (r *reliabilityState) value() bacnet.ReliabilityValue {
+	if r.outOfService {
+		return r.simulated
+	}
 	if r.set != bacnet.ReliabilityNoFaultDetected {
 		return r.set
 	}
@@ -36,8 +44,8 @@ func addStatusProperties(o *ObjectBase) {
 	p := o.properties
 	p[bacnet.StatusFlags] = NewStatusFlagsProperty()
 	p[bacnet.EventState] = NewEnumeratedProperty(true, uint32(bacnet.EventStateNormal))
-	p[bacnet.Reliability] = NewEnumeratedProperty(true, uint32(bacnet.ReliabilityNoFaultDetected))
-	p[bacnet.OutOfService] = NewBooleanProperty(false, false)
+	p[bacnet.Reliability] = &reliabilityProperty{o}
+	p[bacnet.OutOfService] = newOutOfServiceProperty(o)
 }
 
 // SetReliability sets the object's Reliability, for example to
@@ -53,6 +61,8 @@ func addStatusProperties(o *ObjectBase) {
 //
 // While a function-backed property of the object fails, Reliability is
 // COMMUNICATION_FAILURE unless the value set here reports another fault.
+// While the object is out of service, Reliability is the value clients
+// write, and the value set here is shown once it is back in service.
 //
 // Call CheckAndNotifyCOV(obj, bacnet.StatusFlags) on the service handler
 // afterwards to notify COV subscribers.
@@ -98,10 +108,12 @@ func (o *ObjectBase) applyReliability() {
 	o.mu.Lock()
 	p, present := o.properties[bacnet.Reliability]
 	if !present && r != bacnet.ReliabilityNoFaultDetected {
-		p = NewEnumeratedProperty(true, uint32(r))
+		p = &reliabilityProperty{o}
 		o.properties[bacnet.Reliability] = p
 	}
 	o.mu.Unlock()
+	// A reliabilityProperty shows the value computed here; a plain
+	// enumerated one, as the Network_Port object has, holds it.
 	if e, ok := p.(*EnumeratedProperty); ok {
 		e.update(func(*encoding.Enumerated) *encoding.Enumerated { return encoding.NewEnumerated(uint32(r)) })
 	}

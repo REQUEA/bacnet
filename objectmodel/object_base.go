@@ -101,8 +101,16 @@ func (o *ObjectBase) SetProperty(id bacnet.PropertyIdentifier, p Property) error
 	}
 	if id != bacnet.ObjectName {
 		o.mu.Lock()
+		defer o.mu.Unlock()
+		// An input's Present_Value keeps its Out_Of_Service handling: p
+		// becomes the source of the physical input's value.
+		if iv, ok := o.properties[id].(*inputValue); ok {
+			if _, replacing := p.(*inputValue); !replacing {
+				iv.setField(p)
+				return nil
+			}
+		}
 		o.properties[id] = p
-		o.mu.Unlock()
 		return nil
 	}
 

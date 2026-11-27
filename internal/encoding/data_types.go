@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 )
 
 // maxTagNumber is the largest BACnet tag number (255 is reserved).
@@ -756,6 +757,17 @@ func (a *BACnetArray[T]) Filtered(keep func(T) bool) *BACnetArray[T] {
 		}
 	}
 	return &BACnetArray[T]{elements: elements}
+}
+
+// Replaced returns a new array holding a's elements with the one at the
+// 1-based index replaced by v. a is not modified.
+func (a *BACnetArray[T]) Replaced(index uint, v T) (*BACnetArray[T], error) {
+	if index == 0 || int(index) > len(a.elements) {
+		return nil, fmt.Errorf("index %d out of bounds (len=%d)", index, len(a.elements))
+	}
+	elements := slices.Clone(a.elements)
+	elements[index-1] = v
+	return &BACnetArray[T]{elements: elements}, nil
 }
 
 // Append adds one element to the end of the array.

@@ -13,7 +13,7 @@ type BinaryInputObject struct {
 func NewBinaryInputObject(instanceID uint32, name string) *BinaryInputObject {
 	bi := &BinaryInputObject{ObjectBase: NewObjectBase(bacnet.BinaryInput, instanceID, name)}
 	addStatusProperties(bi.ObjectBase)
-	bi.properties[bacnet.PresentValue] = newBinaryProperty()
+	bi.properties[bacnet.PresentValue] = newInputValue(newBinaryProperty(), localCopy(checkBinary))
 	bi.properties[bacnet.Polarity] = NewEnumeratedProperty(false, uint32(bacnet.PolarityNormal))
 	bi.SetCOVProperties(bacnet.PresentValue, bacnet.StatusFlags)
 	return bi

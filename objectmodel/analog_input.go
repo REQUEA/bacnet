@@ -17,7 +17,7 @@ func NewAnalogInputObject(
 ) *AnalogInputObject {
 	ai := &AnalogInputObject{ObjectBase: NewObjectBase(bacnet.AnalogInput, instanceID, name)}
 	p := ai.properties
-	p[bacnet.PresentValue] = NewRealProperty(false, 0.0)
+	p[bacnet.PresentValue] = newInputValue(NewRealProperty(false, 0.0), localCopy[*encoding.Real](nil))
 	addStatusProperties(ai.ObjectBase)
 	p[bacnet.Units] = NewEnumeratedProperty(false, uint32(units))
 	p[bacnet.CovIncrement] = NewRealProperty(false, 0.0)
@@ -35,14 +35,4 @@ func (ai *AnalogInputObject) SetPresentValue(v float32) {
 	r := &encoding.Real{}
 	r.SetValue(v)
 	_ = ai.GetProperty(bacnet.PresentValue).SetValue(r)
-}
-
-func (ai *AnalogInputObject) IsOutOfService() bool {
-	return ai.GetProperty(bacnet.OutOfService).GetValue().(*encoding.Boolean).Value()
-}
-
-func (ai *AnalogInputObject) SetOutOfService(v bool) {
-	b := &encoding.Boolean{}
-	b.SetValue(v)
-	_ = ai.GetProperty(bacnet.OutOfService).SetValue(b)
 }
