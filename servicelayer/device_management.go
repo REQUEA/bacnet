@@ -246,7 +246,7 @@ func (r *DeviceCommunicationControlRequest) Marshal() ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, contextTag(b)...)
+		result = append(result, b...)
 	}
 	b, err := encoding.NewEnumerated(uint32(r.State)).MarshalTagged(1)
 	if err != nil {
@@ -261,13 +261,6 @@ func (r *DeviceCommunicationControlRequest) Marshal() ([]byte, error) {
 		result = append(result, b...)
 	}
 	return result, nil
-}
-
-// contextTag sets the context class bit of a value encoded by
-// UnsignedBase.MarshalTagged, which leaves it to the caller.
-func contextTag(b []byte) []byte {
-	b[0] |= 0x08
-	return b
 }
 
 // --- ReinitializeDevice ---
@@ -511,7 +504,7 @@ func (r *WhoHasRequest) Marshal() ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-			result = append(result, contextTag(b)...)
+			result = append(result, b...)
 		}
 	}
 	if r.ObjectID != nil {

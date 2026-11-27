@@ -39,8 +39,8 @@ Server side, by every virtual device and the router device:
 | GW-VN-B (*to confirm the name and requirements in Annex K*) | virtual networks behind the router, virtual devices, Network_Port objects |
 
 Client side (the `servicelayer` client API): DS-RP-A, DS-RPM-A, DS-WP-A,
-DS-WPM-A, DS-COV-A, DS-COVP-A, DM-DDB-A, DM-DOB-A, and ReadRange. The client
-cannot send DeviceCommunicationControl or ReinitializeDevice. `ReadProperty`
+DS-WPM-A, DS-COV-A, DS-COVP-A, DM-DDB-A, DM-DOB-A, DM-DCC-A, DM-RD-A, and
+ReadRange. `ReadProperty`
 decodes primitive values, a whole array or list included; values of a
 constructed type are returned undecoded.
 
@@ -62,8 +62,8 @@ DM-UTC-*), object creation and deletion (DM-OCD-*), backup and restore
 | SubscribeCOVProperty | yes (`EnableCOV`) | yes |
 | ConfirmedCOVNotification | yes | yes |
 | UnconfirmedCOVNotification | yes | yes |
-| DeviceCommunicationControl | yes | no |
-| ReinitializeDevice | yes | no |
+| DeviceCommunicationControl | yes | yes |
+| ReinitializeDevice | yes | yes |
 | Who-Is | yes | yes |
 | I-Am | yes | yes |
 | Who-Has | yes | yes |

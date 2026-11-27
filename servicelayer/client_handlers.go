@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/internal/encoding"
@@ -152,6 +153,76 @@ func (sh *ServiceHandler) WriteProperty(
 		return err
 	}
 	return nil
+}
+
+// maxPasswordLength is the length limit of the password of
+// DeviceCommunicationControl and ReinitializeDevice (ASHRAE 135, 16.1.1.1.3
+// and 16.4.1.1.2).
+const maxPasswordLength = 20
+
+// DeviceCommunicationControl sends a DeviceCommunicationControl request to
+// dest (ASHRAE 135, 16.1) and waits for the response. duration is in minutes,
+// 0 for no limit; it is ignored by the device for CommunicationEnable. An
+// empty password sends none.
+func (sh *ServiceHandler) DeviceCommunicationControl(
+	ctx context.Context,
+	dest *bacnet.BACnetAddress,
+	state bacnet.CommunicationState,
+	duration uint16,
+	password string,
+) error {
+	const service = "DeviceCommunicationControl"
+	req := DeviceCommunicationControlRequest{Duration: duration, State: state}
+	if err := setPassword(service, password, req.SetPassword); err != nil {
+		return err
+	}
+	return sh.sendSimpleRequest(ctx, dest, service, bacnet.ConfirmedServiceChoiceDeviceCommunicationControl, &req)
+}
+
+// ReinitializeDevice sends a ReinitializeDevice request to dest (ASHRAE 135,
+// 16.4) and waits for the response. An empty password sends none.
+func (sh *ServiceHandler) ReinitializeDevice(
+	ctx context.Context,
+	dest *bacnet.BACnetAddress,
+	state bacnet.ReinitializedState,
+	password string,
+) error {
+	const service = "ReinitializeDevice"
+	req := ReinitializeDeviceRequest{State: state}
+	if err := setPassword(service, password, req.SetPassword); err != nil {
+		return err
+	}
+	return sh.sendSimpleRequest(ctx, dest, service, bacnet.ConfirmedServiceChoiceReinitializeDevice, &req)
+}
+
+func setPassword(service, password string, set func(string)) error {
+	if password == "" {
+		return nil
+	}
+	if n := utf8.RuneCountInString(password); n > maxPasswordLength {
+		return fmt.Errorf("%s: password of %d characters, at most %d", service, n, maxPasswordLength)
+	}
+	set(password)
+	return nil
+}
+
+// sendSimpleRequest sends a confirmed request answered by a Simple-ACK.
+func (sh *ServiceHandler) sendSimpleRequest(
+	ctx context.Context,
+	dest *bacnet.BACnetAddress,
+	service string,
+	choice bacnet.BACnetConfirmedServiceChoice,
+	req interface{ Marshal() ([]byte, error) },
+) error {
+	if err := sh.mayInitiate(); err != nil {
+		return err
+	}
+	data, err := req.Marshal()
+	if err != nil {
+		return fmt.Errorf("%s: could not marshal request: %w", service, err)
+	}
+	future := sh.applicationEntity.SendConfServRequest(choice, dest, true, networklayer.NormalPriority, data)
+	return responseError(ctx, service, future.WaitResponse(ctx))
 }
 
 // ReadPropertyMultiple sends a ReadPropertyMultiple request to dest and waits for the response.
