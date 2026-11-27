@@ -134,7 +134,10 @@ Addresses are learned from I-Am.
   Reject-Message-To-Network (reasons 1 to 4 sent),
   Router-Busy-To-Network / Router-Available-To-Network (sent and received),
   Initialize-Routing-Table / -Ack, What-Is-Network-Number /
-  Network-Number-Is. I-Could-Be-Router-To-Network and
+  Network-Number-Is. A route set by Initialize-Routing-Table names a port,
+  not the next router: the router asks for it with
+  Who-Is-Router-To-Network on that port and, until it is known, broadcasts
+  the NPDUs for that network there. I-Could-Be-Router-To-Network and
   Establish/Disconnect-Connection-To-Network (half routers) are not
   supported.
 - Network security (clause 24): not supported.

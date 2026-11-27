@@ -67,7 +67,7 @@ if err := router.AddPort(ipNetworkPort); err != nil { ... }
 
 gw := gateway.New(router)
 vnet, err := gw.AddVirtualNetwork(gateway.VirtualNetworkConfig{
-    PortID:  2,    // router port ID, unique and != 0
+    PortID:  2,    // router port ID, unique, 1 to 255
     Network: 1001, // network number, unique on the internetwork
 })
 
