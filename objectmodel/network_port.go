@@ -165,7 +165,6 @@ func (p *RoutingTableProperty) MarshalValue() ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		n[0] |= contextClass
 		mac, err := encoding.NewOctetString(r.MAC).MarshalTagged(1)
 		if err != nil {
 			return nil, err
@@ -180,6 +179,3 @@ func (p *RoutingTableProperty) MarshalValue() ([]byte, error) {
 	}
 	return b, nil
 }
-
-// contextClass is the class bit of a BACnet tag that marks a context tag.
-const contextClass = 0x08
