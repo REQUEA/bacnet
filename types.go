@@ -752,6 +752,54 @@ const (
 	CommunicationDisableInitiation CommunicationState = 2
 )
 
+// EventTypeValue is the type of an event (BACnetEventType): the event
+// algorithm that detected it.
+type EventTypeValue uint32
+
+const (
+	EventTypeChangeOfBitstring   EventTypeValue = 0
+	EventTypeChangeOfState       EventTypeValue = 1
+	EventTypeChangeOfValue       EventTypeValue = 2
+	EventTypeCommandFailure      EventTypeValue = 3
+	EventTypeFloatingLimit       EventTypeValue = 4
+	EventTypeOutOfRange          EventTypeValue = 5
+	EventTypeBufferReady         EventTypeValue = 10
+	EventTypeChangeOfReliability EventTypeValue = 19
+	EventTypeNone                EventTypeValue = 20
+)
+
+// NotifyTypeValue is the Notify_Type of an object, and the kind of an
+// event notification (BACnetNotifyType).
+type NotifyTypeValue uint32
+
+const (
+	NotifyAlarm           NotifyTypeValue = 0
+	NotifyEvent           NotifyTypeValue = 1
+	NotifyAckNotification NotifyTypeValue = 2
+)
+
+// EventTransition is a bit of BACnetEventTransitionBits, and the index of a
+// transition in Event_Time_Stamps (from 0) and in the Priority of a
+// Notification Class.
+type EventTransition uint
+
+const (
+	TransitionToOffnormal EventTransition = 0
+	TransitionToFault     EventTransition = 1
+	TransitionToNormal    EventTransition = 2
+)
+
+// TransitionTo returns the transition that leads to event state s.
+func TransitionTo(s BACnetEventState) EventTransition {
+	switch s {
+	case EventStateNormal:
+		return TransitionToNormal
+	case EventStateFault:
+		return TransitionToFault
+	}
+	return TransitionToOffnormal
+}
+
 // LoggingTypeValue is the Logging_Type of a Trend Log: how it acquires the
 // records of its log (BACnetLoggingType).
 type LoggingTypeValue uint32

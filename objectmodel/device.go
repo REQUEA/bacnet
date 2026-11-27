@@ -17,6 +17,33 @@ type Device struct {
 	// namesMu serializes the checks and changes of object names, so that
 	// two objects cannot take the same name at the same time.
 	namesMu sync.Mutex
+	sink    EventSink
+}
+
+// eventSink returns the receiver of the device's event notifications.
+func (d *Device) eventSink() EventSink {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.sink
+}
+
+// setEventSink sets the receiver of the event notifications, and evaluates
+// the objects with intrinsic reporting, whose transitions are notified from
+// now on.
+func (d *Device) setEventSink(s EventSink) {
+	d.mu.Lock()
+	d.sink = s
+	d.mu.Unlock()
+	d.evaluateEvents()
+}
+
+// evaluateEvents evaluates the event algorithms of the device's objects.
+func (d *Device) evaluateEvents() {
+	for _, obj := range d.Objects() {
+		if r := obj.base().reporter(); r != nil {
+			r.evaluate()
+		}
+	}
 }
 
 func NewDevice(deviceObject *DeviceObject) *Device {
@@ -42,6 +69,9 @@ func (d *Device) addObject(obj Object) {
 	if id := objectID(obj); id != nil {
 		d.deviceObject.appendToObjectList(id)
 		d.deviceObject.markObjectTypeSupported(bacnet.ObjectType(id.ObjType()))
+	}
+	if r := obj.base().reporter(); r != nil {
+		r.evaluate() // its notification class and recipients may be known now
 	}
 }
 

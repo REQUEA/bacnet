@@ -325,7 +325,7 @@ func (t *TrendLog) belowIncrement(value []byte) bool {
 	return ok1 && ok2 && ok3 && inc > 0 && math.Abs(v-last) < inc
 }
 
-// number decodes a numeric application-tagged value.
+// number decodes a numeric or enumerated application-tagged value.
 func number(b []byte) (float64, bool) {
 	v, err := encoding.DecodeApplicationValue(b)
 	if err != nil {
@@ -333,6 +333,8 @@ func number(b []byte) (float64, bool) {
 	}
 	switch n := v.(type) {
 	case uint64:
+		return float64(n), true
+	case uint32: // ENUMERATED
 		return float64(n), true
 	case int64:
 		return float64(n), true

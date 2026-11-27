@@ -434,6 +434,10 @@ type VirtualDeviceConfig struct {
 	MAC []byte
 	// EnableCOV registers the COV services (SubscribeCOV, notifications).
 	EnableCOV bool
+	// EnableEvents registers AcknowledgeAlarm and GetEventInformation, for
+	// a device whose objects have intrinsic reporting
+	// (objectmodel.EnableIntrinsicReporting).
+	EnableEvents bool
 }
 
 // AddDevice creates a virtual device on this network. If the gateway is
@@ -520,6 +524,9 @@ func (vn *VirtualNetwork) addDevice(cfg VirtualDeviceConfig, instance uint32, ma
 	sh := servicelayer.NewServiceHandler(ae, db)
 	if cfg.EnableCOV {
 		sh.RegisterCOVServices()
+	}
+	if cfg.EnableEvents {
+		sh.RegisterEventServices()
 	}
 
 	d := &VirtualDevice{
