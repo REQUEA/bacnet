@@ -16,6 +16,12 @@ import (
 )
 
 // covCapable is satisfied by any object that can publish COV notifications.
+// changeWatched is implemented by objects that tell others of their changes
+// (objectmodel.ObjectBase.PropertyChanged).
+type changeWatched interface {
+	PropertyChanged(bacnet.PropertyIdentifier)
+}
+
 type covCapable interface {
 	COVProperties() []bacnet.PropertyIdentifier
 	GetProperty(bacnet.PropertyIdentifier) objectmodel.Property
@@ -837,7 +843,12 @@ func (s *UnconfirmedCOVNotificationService) HandleUnconfServIndication(indicatio
 
 // CheckAndNotifyCOV sends COV notifications to all matching subscribers after
 // a property value has changed. Call this after a successful WriteProperty.
+// It also tells the Trend Logs logging the property's changes
+// (ObjectBase.PropertyChanged).
 func (sh *ServiceHandler) CheckAndNotifyCOV(src covCapable, changedPropID bacnet.PropertyIdentifier) {
+	if w, ok := src.(changeWatched); ok {
+		w.PropertyChanged(changedPropID)
+	}
 	covProps := src.COVProperties()
 	if len(covProps) == 0 {
 		return

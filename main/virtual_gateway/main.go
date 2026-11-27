@@ -1,8 +1,9 @@
 // Command virtual_gateway runs a BACnet/IP router with a virtual network
 // behind it (ASHRAE 135 Annex H). The virtual network holds simulated
 // devices, each with an Analog Input whose value changes over time and is
-// published with COV notifications, and a writable Analog Value setpoint whose
-// Present_Value is read from and written to the simulated field device.
+// published with COV notifications and logged by a Trend Log, and a writable
+// Analog Value setpoint whose Present_Value is read from and written to the
+// simulated field device.
 //
 // On the BACnet/IP side the devices appear as ordinary BACnet devices on
 // network -vnet, reached through this router. The router is itself a device
@@ -172,6 +173,18 @@ func main() {
 			log.Infof("device %d: fan %v (priority %d)", instance, fan.GetPresentValue(), fan.CurrentCommandPriority())
 		})
 		if err := vd.AddObject(fan); err != nil {
+			log.Fatalf("add object to device %d: %v", instance, err)
+		}
+		// Trend Log of the temperature: a record for each change (of at least
+		// COV_Increment, which clients can write), read with ReadRange.
+		trend, err := objectmodel.NewTrendLog(1, "Temperature log", objectmodel.TrendLogConfig{
+			BufferSize: 1000, LoggingType: bacnet.LoggingCOV,
+			Object: temp, Property: bacnet.PresentValue, Enable: true,
+		})
+		if err != nil {
+			log.Fatalf("trend log of device %d: %v", instance, err)
+		}
+		if err := vd.AddObject(trend); err != nil {
 			log.Fatalf("add object to device %d: %v", instance, err)
 		}
 		devices = append(devices, &simulatedDevice{vd: vd, temp: temp, phase: float64(i)})
