@@ -2,6 +2,8 @@ package encoding
 
 import (
 	"bytes"
+	"errors"
+	"reflect"
 	"testing"
 )
 
@@ -215,5 +217,33 @@ func TestMarshalEnumerated(t *testing.T) {
 	// Values above 255 take more than one octet.
 	if got := MarshalEnumerated(0x1234); !bytes.Equal(got, []byte{0x92, 0x12, 0x34}) {
 		t.Errorf("MarshalEnumerated(0x1234) = % x", got)
+	}
+}
+
+func TestDecodeApplicationValues(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		in   []byte
+		want []any
+	}{
+		{"no value", nil, []any{}},
+		{"one", []byte{0x21, 0x07}, []any{uint64(7)}},
+		{"booleans and nulls", []byte{0x11, 0x00, 0x10}, []any{true, nil, false}},
+		{"mixed", []byte{0x44, 0x41, 0xA0, 0, 0, 0x91, 0x03, 0x31, 0xFE, 0x75, 0x03, 0x00, 'a', 'b'},
+			[]any{float32(20), uint32(3), int64(-2), "ab"}},
+		{"bit strings stay raw, one each", []byte{0x82, 0x04, 0xF0, 0x82, 0x04, 0x00},
+			[]any{[]byte{0x82, 0x04, 0xF0}, []byte{0x82, 0x04, 0x00}}},
+	} {
+		got, err := DecodeApplicationValues(c.in)
+		if err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %#v, %v; want %#v", c.name, got, err, c.want)
+		}
+	}
+	// A BACnetRouterEntry: context-tagged.
+	if _, err := DecodeApplicationValues([]byte{0x09, 0x0A, 0x1C, 1, 2, 3, 4}); !errors.Is(err, ErrNotApplicationTagged) {
+		t.Errorf("context-tagged: %v", err)
+	}
+	if _, err := DecodeApplicationValues([]byte{0x21, 0x07, 0x44, 0x41}); err == nil {
+		t.Error("truncated second value accepted")
 	}
 }

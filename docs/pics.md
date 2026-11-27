@@ -40,7 +40,9 @@ Server side, by every virtual device and the router device:
 
 Client side (the `servicelayer` client API): DS-RP-A, DS-RPM-A, DS-WP-A,
 DS-WPM-A, DS-COV-A, DS-COVP-A, DM-DDB-A, DM-DOB-A, and ReadRange. The client
-cannot send DeviceCommunicationControl or ReinitializeDevice.
+cannot send DeviceCommunicationControl or ReinitializeDevice. `ReadProperty`
+decodes primitive values, a whole array or list included; values of a
+constructed type are returned undecoded.
 
 Not supported: alarms and events (AE-*), scheduling (SCHED-*), trending
 (T-*, see the Trend Log note below), time synchronization (DM-TS-*,
@@ -149,7 +151,5 @@ To fix or to state in a product's PICS:
    of the other required Trend Log properties (Enable, Buffer_Size,
    Record_Count, Total_Record_Count, Logging_Type, Status_Flags, Event_State,
    ...): it is not a conformant Trend Log object.
-2. The client's `ReadProperty` decodes only the first value of a property
-   holding several (a whole array or list); `ReadPropertyRaw` returns them all.
-3. Intrinsic reporting, alarms and events are not implemented: Event_State is
+2. Intrinsic reporting, alarms and events are not implemented: Event_State is
    always NORMAL.
