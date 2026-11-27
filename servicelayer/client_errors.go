@@ -15,6 +15,10 @@ import (
 // the retries.
 var ErrNoResponse = errors.New("no response")
 
+// ErrConstructedValue is returned by ReadPropertyValues for a property whose
+// values are of a constructed type, which ReadPropertyRaw returns undecoded.
+var ErrConstructedValue = encoding.ErrNotApplicationTagged
+
 // ErrorResponse is the error of a confirmed request the server answered with
 // an Error PDU.
 type ErrorResponse struct {

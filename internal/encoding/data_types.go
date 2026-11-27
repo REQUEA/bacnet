@@ -1136,6 +1136,51 @@ func DecodeApplicationValue(b []byte) (interface{}, error) {
 	}
 }
 
+// ErrNotApplicationTagged is returned by DecodeApplicationValues for data
+// holding context-tagged values, whose meaning depends on their type.
+var ErrNotApplicationTagged = errors.New("not application-tagged values")
+
+// DecodeApplicationValues decodes a sequence of application-tagged primitive
+// values, such as a whole array or list, with DecodeApplicationValue. An
+// empty buffer is an empty list. Data holding a context tag (a constructed
+// type) returns ErrNotApplicationTagged.
+func DecodeApplicationValues(b []byte) ([]any, error) {
+	values := []any{}
+	for len(b) > 0 {
+		if b[0]&classMask != 0 {
+			return nil, ErrNotApplicationTagged
+		}
+		n, err := applicationValueLen(b)
+		if err != nil {
+			return nil, fmt.Errorf("value %d: %w", len(values), err)
+		}
+		v, err := DecodeApplicationValue(b[:n])
+		if err != nil {
+			return nil, fmt.Errorf("value %d: %w", len(values), err)
+		}
+		values = append(values, v)
+		b = b[n:]
+	}
+	return values, nil
+}
+
+// applicationValueLen returns the number of octets of the application-tagged
+// value b starts with.
+func applicationValueLen(b []byte) (int, error) {
+	tag, size, err := tagNumber(b)
+	if err != nil {
+		return 0, err
+	}
+	if tag == uint(applicationTagBoolean) {
+		return int(size), nil // the value is in the tag
+	}
+	_, rest, err := parseVarLen(uint((b[0]&tagNumberMask)>>tagNumberShift), b)
+	if err != nil {
+		return 0, err
+	}
+	return len(b) - len(rest), nil
+}
+
 func ReadTag(buf []byte) (uint, error) {
 	if len(buf) < 1 {
 		return 0, fmt.Errorf("empty buffer")

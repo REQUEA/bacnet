@@ -2,6 +2,7 @@ package servicelayer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/REQUEA/bacnet"
@@ -53,6 +54,12 @@ func (sh *ServiceHandler) ReadPropertyRaw(
 // ReadProperty sends a ReadProperty request and returns the decoded Go value.
 // The concrete type depends on the BACnet application tag in the response
 // (float32 for Real, bool for Boolean, uint64 for Unsigned, string for CharacterString, etc.).
+//
+// A property holding one value returns that value. One holding none or
+// several, such as a whole array or list, returns them as []any; an array
+// or list that happens to hold one element returns that element alone, so
+// use ReadPropertyValues to always get a slice. Values of a constructed type
+// (context-tagged) are returned as the raw []byte of the whole property.
 func (sh *ServiceHandler) ReadProperty(
 	ctx context.Context,
 	dest *bacnet.BACnetAddress,
@@ -65,7 +72,40 @@ func (sh *ServiceHandler) ReadProperty(
 	if err != nil {
 		return nil, err
 	}
-	return encoding.DecodeApplicationValue(raw)
+	values, err := encoding.DecodeApplicationValues(raw)
+	switch {
+	case errors.Is(err, ErrConstructedValue):
+		return raw, nil
+	case err != nil:
+		return nil, fmt.Errorf("ReadProperty: %w", err)
+	case len(values) == 1:
+		return values[0], nil
+	default:
+		return values, nil
+	}
+}
+
+// ReadPropertyValues sends a ReadProperty request and returns every value of
+// the property, decoded as by ReadProperty: one element for a single value,
+// all the elements of an array or list (none for an empty one). It returns
+// ErrConstructedValue for values of a constructed type.
+func (sh *ServiceHandler) ReadPropertyValues(
+	ctx context.Context,
+	dest *bacnet.BACnetAddress,
+	objType uint16,
+	instance uint32,
+	propID bacnet.PropertyIdentifier,
+	arrayIndex *uint,
+) ([]any, error) {
+	raw, err := sh.ReadPropertyRaw(ctx, dest, objType, instance, propID, arrayIndex)
+	if err != nil {
+		return nil, err
+	}
+	values, err := encoding.DecodeApplicationValues(raw)
+	if err != nil {
+		return nil, fmt.Errorf("ReadProperty: %w", err)
+	}
+	return values, nil
 }
 
 // WriteProperty sends a WriteProperty request to dest and waits for the response.
