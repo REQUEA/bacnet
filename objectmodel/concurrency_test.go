@@ -13,6 +13,7 @@ import (
 // from transaction goroutines. Run with -race.
 func TestPropertyConcurrentAccess(t *testing.T) {
 	ai := NewAnalogInputObject(1, "Temp", bacnet.NoUnits)
+	ai.SetOutOfService(true) // clients write Present_Value only out of service
 	pv := ai.GetProperty(bacnet.PresentValue)
 	written, _ := NewRealProperty(false, 42).MarshalValue()
 

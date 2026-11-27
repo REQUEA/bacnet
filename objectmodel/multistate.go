@@ -21,7 +21,7 @@ func NewMultiStateInputObject(instanceID uint32, name string, states []string) *
 	mi := &MultiStateInputObject{ObjectBase: NewObjectBase(bacnet.MultiStateInput, instanceID, name)}
 	addStatusProperties(mi.ObjectBase)
 	addStates(mi.ObjectBase, states)
-	mi.properties[bacnet.PresentValue] = newStateProperty(states)
+	mi.properties[bacnet.PresentValue] = newInputValue(newStateProperty(states), localCopy(checkStates(uint(len(states)))))
 	mi.SetCOVProperties(bacnet.PresentValue, bacnet.StatusFlags)
 	return mi
 }

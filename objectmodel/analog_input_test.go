@@ -92,10 +92,14 @@ func TestAnalogInputObject_PresentValueMarshal(t *testing.T) {
 func TestAnalogInputObject_PresentValueReadOnly(t *testing.T) {
 	ai := NewAnalogInputObject(1, "Temp", bacnet.NoUnits)
 
-	// PresentValue is writable
+	// Present_Value is writable by clients only out of service.
 	p := ai.GetProperty(bacnet.PresentValue)
+	if p.IsWritable() {
+		t.Error("PresentValue writable in service")
+	}
+	ai.SetOutOfService(true)
 	if !p.IsWritable() {
-		t.Error("PresentValue should be writable")
+		t.Error("PresentValue not writable out of service")
 	}
 
 	// ObjectIdentifier is read-only

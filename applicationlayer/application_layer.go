@@ -782,6 +782,22 @@ func (ae *ApplicationEntity) SendErrorResponse(
 	errClass bacnet.ErrorClass,
 	errCode bacnet.ErrorCode,
 ) error {
+	logger.Tracef("send error-response service=%v invokeID=%d to %s class=%v code=%v", serviceChoice, invokeID, source, errClass, errCode)
+	return ae.SendErrorPayload(invokeID, source, serviceChoice, slices.Concat(
+		encoding.MarshalEnumerated(uint32(errClass)),
+		encoding.MarshalEnumerated(uint32(errCode)),
+	))
+}
+
+// SendErrorPayload sends an Error PDU whose service-specific part is
+// payload, for the services whose error is more than a class and a code
+// (WritePropertyMultiple-Error, for example).
+func (ae *ApplicationEntity) SendErrorPayload(
+	invokeID uint,
+	source *bacnet.BACnetAddress,
+	serviceChoice bacnet.BACnetConfirmedServiceChoice,
+	payload []byte,
+) error {
 	transactionID := NewTransactionID(source, invokeID)
 	tr := ae.getServerTransaction(&transactionID)
 	if tr != nil {
@@ -791,16 +807,14 @@ func (ae *ApplicationEntity) SendErrorResponse(
 		tr.RequestTimer.Stop()
 		ae.removeServerTransaction(&transactionID)
 	}
-	logger.Tracef("send error-response service=%v invokeID=%d to %s class=%v code=%v", serviceChoice, invokeID, source, errClass, errCode)
-	// Error PDU: type|flags, invoke-id, service-choice, error-class (enum), error-code (enum)
+	// Error PDU: type|flags, invoke-id, service-choice, then the error.
 	pdu := slices.Concat(
 		[]byte{
 			uint8(Error << 4),
 			uint8(invokeID),      //nolint:gosec // invoke IDs are one octet
 			uint8(serviceChoice), //nolint:gosec // service choices are < 256
 		},
-		encoding.MarshalEnumerated(uint32(errClass)),
-		encoding.MarshalEnumerated(uint32(errCode)),
+		payload,
 	)
 	return ae.networkEntity.NUnitDataRequest(source, false, networklayer.NormalPriority, pdu)
 }

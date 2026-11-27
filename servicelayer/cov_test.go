@@ -25,6 +25,7 @@ func makeLoopbackPairWithAI(t *testing.T) (client *ServiceHandler, server *Servi
 	registerCOVServices(client)
 	registerCOVServices(server)
 	ai := objectmodel.NewAnalogInputObject(1, "AI1", bacnet.NoUnits)
+	ai.SetOutOfService(true) // so that the client can write Present_Value
 	if err := server.AddObject(server.Device(), ai); err != nil {
 		t.Fatal(err)
 	}

@@ -255,6 +255,34 @@ func (p *BACnetArrayProperty[T]) GetAt(position uint) (encoding.Marshalable, err
 	return p.value.Get(position)
 }
 
+// ArrayElementWriter is implemented by array properties whose elements
+// clients can write one at a time (WriteProperty with an array index).
+type ArrayElementWriter interface {
+	// UnmarshalValueAt replaces the element at the 1-based position by the
+	// application-tagged value data.
+	UnmarshalValueAt(position uint, data []byte) error
+}
+
+// UnmarshalValueAt replaces one element of a writable array. Index 0, the
+// array size, cannot be written: arrays are not resized by clients.
+func (p *BACnetArrayProperty[T]) UnmarshalValueAt(position uint, data []byte) error {
+	if p.readOnly || position == 0 {
+		return NewAccessError(bacnet.PropertyError, bacnet.WriteAccessDenied, nil)
+	}
+	v := newEncodingValue[T]()
+	if _, err := v.Unmarshal(data); err != nil {
+		return NewAccessError(bacnet.PropertyError, bacnet.InvalidDataType, err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	updated, err := p.value.Replaced(position, v)
+	if err != nil {
+		return NewAccessError(bacnet.PropertyError, bacnet.InvalidArrayIndex, err)
+	}
+	p.value = updated
+	return nil
+}
+
 func (p *BACnetArrayProperty[T]) SetAt(_ uint, value encoding.Marshalable) error {
 	if p.readOnly {
 		return fmt.Errorf("trying to set a read only property")

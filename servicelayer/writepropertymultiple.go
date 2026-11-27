@@ -190,51 +190,19 @@ func (s *WritePropertyMultipleService) HandleConfServIndication(indication *appl
 		return
 	}
 
-	// Validate all writes first (all-or-nothing semantics).
-	type pendingWrite struct {
-		prop     objectmodel.Property
-		data     []byte
-		priority encoding.Optional[*encoding.Unsigned]
-		src      propertySource
-		propID   bacnet.PropertyIdentifier
-	}
-
-	var writes []pendingWrite
+	// The writes are made in the order of the request. The first one that
+	// fails ends the service, and the writes made before it are kept: the
+	// WritePropertyMultiple-Error tells the client which write failed
+	// (ASHRAE 135, 15.10).
 	for _, spec := range req.WriteAccessSpecs {
 		src, _ := s.serviceHandler.resolveObject(spec.ObjectIdentifier.ObjType(), spec.ObjectIdentifier.Instance())
-		if src == nil {
-			sendErr(bacnet.ObjectError, bacnet.UnknownObject)
-			return
-		}
 		for _, pv := range spec.ListOfProperties {
-			propID := bacnet.PropertyIdentifier(pv.PropertyIdentifier.Value())
-			prop := src.GetProperty(propID)
-			if prop == nil {
-				sendErr(bacnet.PropertyError, bacnet.UnknownProperty)
+			class, code, failed := s.write(src, pv)
+			if failed {
+				s.sendError(indication, class, code, &spec.ObjectIdentifier, pv)
 				return
 			}
-			if !prop.IsWritable() {
-				sendErr(bacnet.PropertyError, bacnet.WriteAccessDenied)
-				return
-			}
-			writes = append(writes, pendingWrite{
-				prop:     prop,
-				data:     pv.Value.Value(),
-				priority: pv.Priority,
-				src:      src,
-				propID:   propID,
-			})
 		}
-	}
-
-	// Apply all writes.
-	for _, w := range writes {
-		if err := writeValue(w.prop, w.data, w.priority); err != nil {
-			logger.Error("could not write property value: ", err)
-			sendErr(objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.InvalidDataType))
-			return
-		}
-		s.serviceHandler.notifyWrite(w.src, w.propID)
 	}
 
 	if err := s.serviceHandler.applicationEntity.SendConfServResponse(
@@ -244,6 +212,80 @@ func (s *WritePropertyMultipleService) HandleConfServIndication(indication *appl
 	); err != nil {
 		logger.Error("could not send WritePropertyMultiple response: ", err)
 	}
+}
+
+// write makes one write of a WritePropertyMultiple to src, nil if the object
+// does not exist. It returns the error class and code, and true, if the
+// write failed.
+func (s *WritePropertyMultipleService) write(
+	src propertySource, pv WritePropertyValue,
+) (bacnet.ErrorClass, bacnet.ErrorCode, bool) {
+	if src == nil {
+		return bacnet.ObjectError, bacnet.UnknownObject, true
+	}
+	propID := bacnet.PropertyIdentifier(pv.PropertyIdentifier.Value())
+	prop := src.GetProperty(propID)
+	if prop == nil {
+		return bacnet.PropertyError, bacnet.UnknownProperty, true
+	}
+	if !prop.IsWritable() {
+		return bacnet.PropertyError, bacnet.WriteAccessDenied, true
+	}
+	if err := writeValue(prop, pv.Value.Value(), pv.PropertyArrayIndex, pv.Priority); err != nil {
+		logger.Error("could not write property value: ", err)
+		class, code := objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.InvalidDataType)
+		return class, code, true
+	}
+	s.serviceHandler.notifyWrite(src, propID)
+	return 0, 0, false
+}
+
+// sendError sends a WritePropertyMultiple-Error: the error, and the first
+// failed write attempt as a BACnetObjectPropertyReference.
+func (s *WritePropertyMultipleService) sendError(
+	indication *applicationlayer.APDUIndication,
+	class bacnet.ErrorClass, code bacnet.ErrorCode,
+	objectID *encoding.BACnetObjectIdentifier, pv WritePropertyValue,
+) {
+	payload, err := marshalWPMError(class, code, objectID, pv)
+	if err == nil {
+		err = s.serviceHandler.applicationEntity.SendErrorPayload(
+			indication.InvokeID, indication.Source,
+			bacnet.ConfirmedServiceChoiceWritePropertyMultiple, payload)
+	}
+	if err != nil {
+		logger.Error("could not send WritePropertyMultiple error: ", err)
+	}
+}
+
+// marshalWPMError encodes a WritePropertyMultiple-Error:
+//
+//	errorType               [0] Error
+//	firstFailedWriteAttempt [1] BACnetObjectPropertyReference
+func marshalWPMError(
+	class bacnet.ErrorClass, code bacnet.ErrorCode,
+	objectID *encoding.BACnetObjectIdentifier, pv WritePropertyValue,
+) ([]byte, error) {
+	result := []byte{openingTag(0)}
+	result = append(result, encoding.MarshalEnumerated(uint32(class))...)
+	result = append(result, encoding.MarshalEnumerated(uint32(code))...)
+	result = append(result, closingTag(0), openingTag(1))
+	b, err := objectID.MarshalTagged(0)
+	if err != nil {
+		return nil, err
+	}
+	result = append(result, b...)
+	if b, err = pv.PropertyIdentifier.MarshalTagged(1); err != nil {
+		return nil, err
+	}
+	result = append(result, b...)
+	if pv.PropertyArrayIndex.Present() {
+		if b, err = pv.PropertyArrayIndex.Get().MarshalTagged(2); err != nil {
+			return nil, err
+		}
+		result = append(result, b...)
+	}
+	return append(result, closingTag(1)), nil
 }
 
 // WritePropertyMultiple sends a WritePropertyMultiple request and waits for the response.

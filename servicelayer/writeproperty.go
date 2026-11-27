@@ -51,7 +51,7 @@ func (s *WritePropertyService) HandleConfServIndication(indication *applicationl
 		sendErr(bacnet.PropertyError, bacnet.WriteAccessDenied)
 		return
 	}
-	if err := writeValue(prop, req.propertyValue.Value(), req.priority); err != nil {
+	if err := writeValue(prop, req.propertyValue.Value(), req.propertyArrayIndex, req.priority); err != nil {
 		logger.Error("could not write property value: ", err)
 		sendErr(objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.InvalidDataType))
 		return
@@ -153,10 +153,26 @@ func (r *WritePropertyRequest) Marshal() ([]byte, error) {
 	return result, nil
 }
 
-// writeValue writes application-tagged data to prop. The Present_Value of a
-// commandable object is commanded at the given priority, DefaultPriority if
-// absent; other properties ignore the priority (ASHRAE 135, 15.9.1.1.5).
-func writeValue(prop objectmodel.Property, data []byte, priority encoding.Optional[*encoding.Unsigned]) error {
+// writeValue writes application-tagged data to prop, or to one element of it
+// if index is present. The Present_Value of a commandable object is
+// commanded at the given priority, DefaultPriority if absent; other
+// properties ignore the priority (ASHRAE 135, 15.9.1.1.5).
+func writeValue(
+	prop objectmodel.Property,
+	data []byte,
+	index encoding.Optional[*encoding.Unsigned],
+	priority encoding.Optional[*encoding.Unsigned],
+) error {
+	if index.Present() {
+		if _, ok := prop.(objectmodel.ArrayProperty); !ok {
+			return objectmodel.NewAccessError(bacnet.PropertyError, bacnet.PropertyIsNotAnArray, nil)
+		}
+		w, ok := prop.(objectmodel.ArrayElementWriter)
+		if !ok {
+			return objectmodel.NewAccessError(bacnet.PropertyError, bacnet.WriteAccessDenied, nil)
+		}
+		return w.UnmarshalValueAt(uint(min(index.Get().Value(), 1<<32-1)), data)
+	}
 	if cp, ok := prop.(objectmodel.CommandableProperty); ok {
 		p := uint(objectmodel.DefaultPriority)
 		if priority.Present() {
@@ -169,13 +185,20 @@ func writeValue(prop objectmodel.Property, data []byte, priority encoding.Option
 
 // notifyWrite sends the COV notifications for a write of propID. A new
 // Relinquish_Default can change Present_Value, so it is notified too.
+// Out_Of_Service and Reliability change Status_Flags, and Out_Of_Service the
+// Present_Value shown by an input: a notification carries all the COV
+// properties, so notifying Status_Flags covers both.
 func (sh *ServiceHandler) notifyWrite(src propertySource, propID bacnet.PropertyIdentifier) {
 	covSrc, ok := src.(covCapable)
 	if !ok {
 		return
 	}
-	sh.CheckAndNotifyCOV(covSrc, propID)
-	if propID == bacnet.RelinquishDefault {
+	switch propID {
+	case bacnet.RelinquishDefault:
 		sh.CheckAndNotifyCOV(covSrc, bacnet.PresentValue)
+	case bacnet.OutOfService, bacnet.Reliability:
+		sh.CheckAndNotifyCOV(covSrc, bacnet.StatusFlags)
+		return
 	}
+	sh.CheckAndNotifyCOV(covSrc, propID)
 }
