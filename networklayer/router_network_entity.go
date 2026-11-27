@@ -277,6 +277,12 @@ func (e *RouterNetworkEntity) routeNPDU(npdu *NPDU) {
 		}
 	}()
 	logger.Trace("routing NPDU ", npdu)
+	if npdu.HopCount == 0 {
+		// The previous router should have discarded it (ASHRAE 135,
+		// 6.2.2); decrementing would wrap to 255 and let it loop.
+		logger.Trace("discarding NPDU with a hop count of 0")
+		return
+	}
 	if npdu.Destination.Network == bacnet.BroadcastDNET {
 		logger.Trace("npdu for broadcast DNET")
 		npdu.HopCount--
