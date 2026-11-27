@@ -16,6 +16,11 @@ type NPDUHandler interface {
 	HandleNPDU(dadr bacnet.MAC, sadr bacnet.MAC, buf []byte) error
 }
 
+// ErrDatalinkBusy is returned, possibly wrapped, by a DatalinkPort's Send
+// when the port cannot take a frame now but may later, such as when a queue
+// is full. A router answers it by telling the network it is busy.
+var ErrDatalinkBusy = errors.New("datalink busy")
+
 type DatalinkPort interface {
 	Mac() bacnet.MAC
 	BroadcastMac() bacnet.MAC

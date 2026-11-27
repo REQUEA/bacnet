@@ -38,7 +38,7 @@ var (
 	ErrVirtualMACLength     = errors.New("virtual MAC has wrong length")
 	ErrVirtualMACInUse      = errors.New("virtual MAC already in use")
 	ErrVirtualPortClosed    = errors.New("virtual port is closed")
-	ErrVirtualQueueFull     = errors.New("virtual port receive queue is full")
+	ErrVirtualQueueFull     = fmt.Errorf("virtual port receive queue is full: %w", ErrDatalinkBusy)
 	ErrVirtualNetworkClosed = errors.New("virtual network is closed")
 )
 
@@ -60,7 +60,7 @@ func (m VirtualMAC) Equal(o bacnet.MAC) bool {
 // VirtualNetworkConfig configures a VirtualNetwork. Zero values select defaults.
 type VirtualNetworkConfig struct {
 	MACLength    int  // length of every station MAC on this network, 1..6
-	MaxPDULength uint // max NPDU length reported to the network layer
+	MaxPDULength uint // largest APDU the network carries; the router rejects longer ones
 	QueueLength  int  // receive queue capacity per port
 }
 
