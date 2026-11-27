@@ -3,6 +3,7 @@ package objectmodel
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"sync"
 
 	"github.com/REQUEA/bacnet"
@@ -389,6 +390,18 @@ func (p *checkedProperty[T]) UnmarshalValue(data []byte) error {
 	p.value = v
 	p.mu.Unlock()
 	return nil
+}
+
+// newCOVIncrementProperty returns a writable REAL COV_Increment, 0 at first
+// (any change of Present_Value is reported). A negative increment is refused.
+func newCOVIncrementProperty() *checkedProperty[*encoding.Real] {
+	return newCheckedProperty(false, newReal(0), func(v *encoding.Real) error {
+		if v.Value() < 0 || math.IsNaN(float64(v.Value())) {
+			return NewAccessError(bacnet.PropertyError, bacnet.ValueOutOfRange,
+				fmt.Errorf("COV_Increment %v", v.Value()))
+		}
+		return nil
+	})
 }
 
 func checkBinary(v *encoding.Enumerated) error {

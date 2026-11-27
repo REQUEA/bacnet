@@ -23,6 +23,7 @@ func NewAnalogValueObject(
 	p[bacnet.PresentValue] = NewRealProperty(false, 0.0)
 	addStatusProperties(av.ObjectBase)
 	p[bacnet.Units] = NewEnumeratedProperty(false, uint32(units))
+	p[bacnet.CovIncrement] = newCOVIncrementProperty()
 	av.SetCOVProperties(bacnet.PresentValue, bacnet.StatusFlags)
 	return av
 }

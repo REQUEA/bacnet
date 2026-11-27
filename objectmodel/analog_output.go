@@ -33,7 +33,7 @@ func NewAnalogOutputObject(
 	makeCommandable(ao.ObjectBase, ao.cmd)
 	p := ao.properties
 	p[bacnet.Units] = NewEnumeratedProperty(false, uint32(units))
-	p[bacnet.CovIncrement] = NewRealProperty(false, 0.0)
+	p[bacnet.CovIncrement] = newCOVIncrementProperty()
 	ao.SetCOVProperties(bacnet.PresentValue, bacnet.StatusFlags)
 	return ao
 }

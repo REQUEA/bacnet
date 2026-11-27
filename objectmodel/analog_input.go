@@ -20,7 +20,7 @@ func NewAnalogInputObject(
 	p[bacnet.PresentValue] = newInputValue(NewRealProperty(false, 0.0), localCopy[*encoding.Real](nil))
 	addStatusProperties(ai.ObjectBase)
 	p[bacnet.Units] = NewEnumeratedProperty(false, uint32(units))
-	p[bacnet.CovIncrement] = NewRealProperty(false, 0.0)
+	p[bacnet.CovIncrement] = newCOVIncrementProperty()
 	ai.SetCOVProperties(bacnet.PresentValue, bacnet.StatusFlags)
 	return ai
 }

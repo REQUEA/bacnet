@@ -73,22 +73,24 @@ Protocol_Services_Supported lists exactly the services a device executes.
 
 `(W)` marks the properties writable with WriteProperty. Object_Identifier,
 Object_Name, Object_Type and Property_List are present in every object.
-Every type listed below, except Device, CharacterString Value and Network
-Port, supports COV on Present_Value and Status_Flags.
+Every type listed below, except Device and Network Port, supports COV on
+Present_Value and Status_Flags. Where an object has COV_Increment, a change
+of Present_Value smaller than it since the last notification is not
+reported.
 
 | Object type | Properties |
 |---|---|
 | Device | System_Status (W), Vendor_Name (W), Vendor_Identifier, Model_Name, Firmware_Revision (W), Application_Software_Version, Protocol_Version, Protocol_Revision, Protocol_Services_Supported, Protocol_Object_Types_Supported, Object_List, Max_APDU_Length_Accepted, Segmentation_Supported, Max_Segments_Accepted, APDU_Timeout, APDU_Segment_Timeout (W), Number_Of_APDU_Retries, Device_Address_Binding, Database_Revision |
 | Analog Input | Present_Value, Status_Flags, Event_State, Reliability, Out_Of_Service (W), Units (W), COV_Increment (W) |
 | Analog Output | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W), Units (W), Priority_Array, Relinquish_Default (W), Current_Command_Priority, COV_Increment (W) |
-| Analog Value | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W), Units (W); commandable: Priority_Array, Relinquish_Default (W), Current_Command_Priority |
+| Analog Value | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W), Units (W), COV_Increment (W); commandable: Priority_Array, Relinquish_Default (W), Current_Command_Priority |
 | Binary Input | Present_Value, Status_Flags, Event_State, Reliability, Out_Of_Service (W), Polarity (W) |
 | Binary Output | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W), Polarity (W), Priority_Array, Relinquish_Default (W), Current_Command_Priority |
 | Binary Value | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W); commandable: Priority_Array, Relinquish_Default (W), Current_Command_Priority |
 | Multi-state Input | Present_Value, Status_Flags, Event_State, Reliability, Out_Of_Service (W), Number_Of_States, State_Text |
 | Multi-state Output | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W), Number_Of_States, State_Text, Priority_Array, Relinquish_Default (W), Current_Command_Priority |
 | Multi-state Value | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W), Number_Of_States, State_Text; commandable: Priority_Array, Relinquish_Default (W), Current_Command_Priority |
-| Integer Value | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W), Units (W) |
+| Integer Value | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W), Units (W), COV_Increment (W) |
 | CharacterString Value | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W) |
 | Network Port | Status_Flags, Reliability, Out_Of_Service, Network_Type, Protocol_Level, Network_Number, Network_Number_Quality, MAC_Address, APDU_Length, Link_Speed, Changes_Pending; BACnet/IP ports: BACnet_IP_Mode (NORMAL), IP_Address, IP_Subnet_Mask, BACnet_IP_UDP_Port, IP_Default_Gateway, IP_DNS_Server; router ports: Routing_Table |
 
@@ -143,13 +145,11 @@ ISO 10646 (UTF-8), which includes ANSI X3.4.
 
 To fix or to state in a product's PICS:
 
-1. Analog Value and Integer Value support COV but have no COV_Increment,
-   which the standard requires for objects that support COV reporting.
-2. `NewRangeListObject` holds a Log_Buffer read with ReadRange, but has none
+1. `NewRangeListObject` holds a Log_Buffer read with ReadRange, but has none
    of the other required Trend Log properties (Enable, Buffer_Size,
    Record_Count, Total_Record_Count, Logging_Type, Status_Flags, Event_State,
    ...): it is not a conformant Trend Log object.
-3. The client's `ReadProperty` decodes only the first value of a property
+2. The client's `ReadProperty` decodes only the first value of a property
    holding several (a whole array or list); `ReadPropertyRaw` returns them all.
-4. Intrinsic reporting, alarms and events are not implemented: Event_State is
+3. Intrinsic reporting, alarms and events are not implemented: Event_State is
    always NORMAL.
