@@ -361,13 +361,14 @@ func (vn *VirtualNetwork) addDevice(cfg VirtualDeviceConfig, instance uint32, ma
 	}
 	var np *objectmodel.NetworkPortObject
 	if !hasNetworkPort(cfg.Device) {
-		np = objectmodel.NewNetworkPortObject(1, fmt.Sprintf("Virtual network %d", vn.number), objectmodel.NetworkPortConfig{
+		name := fmt.Sprintf("Virtual network %d", vn.number)
+		np = objectmodel.NewNetworkPortObject(1, name, objectmodel.NetworkPortConfig{
 			NetworkType:   bacnet.NetworkTypeVirtual,
 			NetworkNumber: vn.number,
 			MACAddress:    mac,
 			APDULength:    vp.MaxPDULength(),
 		})
-		if err := db.AddObject(cfg.Device, np); err != nil {
+		if err := addNetworkPort(db, cfg.Device, np, name); err != nil {
 			vn.vnet.RemovePort(mac)
 			return nil, fmt.Errorf("network port object: %w", err)
 		}
@@ -477,6 +478,20 @@ func (d *VirtualDevice) removeNetworkPort() {
 	if err := d.db.RemoveObject(bacnet.NetworkPort, 1); err != nil {
 		logger.Error("gateway: removing the Network_Port of device ", d.instance, ": ", err)
 	}
+}
+
+// addNetworkPort adds np, named name, to dev. If another object of dev has
+// that name, np gets the first free one of "name (2)", "name (3)"...: object
+// names are unique in a device, and the application's objects keep theirs.
+func addNetworkPort(db *objectmodel.ObjectDatabase, dev *objectmodel.Device, np *objectmodel.NetworkPortObject, name string) error {
+	err := db.AddObject(dev, np)
+	for i := 2; errors.Is(err, objectmodel.ErrDuplicateName) && i <= 100; i++ {
+		if err := np.GetProperty(bacnet.ObjectName).SetValue(encoding.NewCharacterString(fmt.Sprintf("%s (%d)", name, i))); err != nil {
+			return err
+		}
+		err = db.AddObject(dev, np)
+	}
+	return err
 }
 
 // hasNetworkPort reports whether dev already has a Network_Port object.

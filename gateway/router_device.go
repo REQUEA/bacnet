@@ -140,12 +140,12 @@ func (rd *RouterDevice) UpdateNetworkPorts() {
 		if _, ok := rd.ports[p.ID]; ok {
 			continue
 		}
-		np, err := networkPortFor(p)
+		np, name, err := networkPortFor(p)
 		if err != nil {
 			logger.Error("gateway: router port ", p.ID, ": ", err)
 			continue
 		}
-		if err := rd.db.AddObject(rd.device, np); err != nil {
+		if err := addNetworkPort(rd.db, rd.device, np, name); err != nil {
 			logger.Error("gateway: Network_Port for router port ", p.ID, ": ", err)
 			continue
 		}
@@ -169,16 +169,18 @@ func (rd *RouterDevice) announce() {
 	}
 }
 
-// networkPortFor builds the Network_Port object of router port p.
-func networkPortFor(p *networklayer.Port) (*objectmodel.NetworkPortObject, error) {
+// networkPortFor builds the Network_Port object of router port p, and
+// returns its name.
+func networkPortFor(p *networklayer.Port) (*objectmodel.NetworkPortObject, string, error) {
 	dl := p.DatalinkPort()
 	typer, ok := dl.(linklayer.NetworkTyper)
 	if !ok {
-		return nil, fmt.Errorf("datalink %T does not report its network type", dl)
+		return nil, "", fmt.Errorf("datalink %T does not report its network type", dl)
 	}
+	name := fmt.Sprintf("Port %d (network %d)", p.ID, p.Dnet)
 	np := objectmodel.NewNetworkPortObject(
 		uint32(p.ID), //nolint:gosec // port IDs are positive
-		fmt.Sprintf("Port %d (network %d)", p.ID, p.Dnet),
+		name,
 		objectmodel.NetworkPortConfig{
 			NetworkType:   typer.NetworkType(),
 			NetworkNumber: p.Dnet,
@@ -189,5 +191,5 @@ func networkPortFor(p *networklayer.Port) (*objectmodel.NetworkPortObject, error
 		addr, udpPort := ip.Address()
 		np.SetIPv4(addr, ip.SubnetMask(), uint16(udpPort), bacnet.IPModeNormal) //nolint:gosec // UDP port
 	}
-	return np, nil
+	return np, name, nil
 }
