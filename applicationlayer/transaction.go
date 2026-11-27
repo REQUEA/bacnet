@@ -119,6 +119,20 @@ func (t *TransactionTimer) Reset() {
 	t.restarted = false
 }
 
+// Rearm stops the timer if it runs and starts it again for its full
+// duration, whether it ran before or not.
+func (t *TransactionTimer) Rearm() {
+	t.Reset()
+	t.Start()
+}
+
+// SetDuration sets the duration of the timer's next runs.
+func (t *TransactionTimer) SetDuration(d time.Duration) {
+	t.Lock()
+	defer t.Unlock()
+	t.value = d
+}
+
 func (t *TransactionTimer) Restart(force bool) bool {
 	t.Lock()
 	defer t.Unlock()
