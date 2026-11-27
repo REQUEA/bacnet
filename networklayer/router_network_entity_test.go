@@ -123,8 +123,16 @@ func TestRouterAddPortValidation(t *testing.T) {
 	a := newTestNet(t, 1, 10)
 	r := newTestRouter(t, a)
 
-	if err := r.AddPort(NewPort(0, 30, nil)); !errors.Is(err, ErrInvalidPortID) {
-		t.Errorf("port ID 0: got %v", err)
+	for _, id := range []int{0, -1, 256} {
+		if err := r.AddPort(NewPort(id, 30, nil)); !errors.Is(err, ErrInvalidPortID) {
+			t.Errorf("port ID %d: got %v", id, err)
+		}
+	}
+	if err := r.AddPort(NewPort(255, 30, nil)); err != nil {
+		t.Errorf("port ID 255: %v", err)
+	}
+	if err := r.RemovePort(255); err != nil {
+		t.Fatal(err)
 	}
 	if err := r.AddPort(NewPort(1, 30, nil)); !errors.Is(err, ErrDuplicatePortID) {
 		t.Errorf("duplicate port ID: got %v", err)
@@ -315,6 +323,48 @@ func TestRouterInitializeRoutingTable(t *testing.T) {
 	if entry.Port != b.port {
 		t.Errorf("route to 3000 uses port %d, want 2", entry.Port.ID)
 	}
+
+	// The entry does not name the next router on port 2: the router asks for
+	// it there, and learns it from the answer.
+	if got := networksIn(expectNetMsg(t, b.rx, WhoIsRouterToNetwork)); !slices.Equal(got, []bacnet.NetworkNumber{3000}) {
+		t.Errorf("Who-Is-Router-To-Network on port 2 for %v, want [3000]", got)
+	}
+	iam := NewNPDU().SetNetworkMessageType(IAmRouterToNetwork)
+	iam.data = []byte{0x0B, 0xB8}
+	b.send(t, iam)
+	deadline := time.Now().Add(time.Second)
+	for {
+		entry, _ = r.lookupRoute(3000)
+		if entry.NextHop != nil && bytes.Equal(entry.NextHop.GetBytes(), []byte{0x01}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("next router to 3000 = %v, want 01", entry.NextHop)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if entry.Port != b.port {
+		t.Errorf("route to 3000 moved to port %d", entry.Port.ID)
+	}
+}
+
+// An Initialize-Routing-Table entry for a route already known through the
+// same port keeps its next router.
+func TestRouterInitializeRoutingTableKeepsNextHop(t *testing.T) {
+	a, b := newTestNet(t, 1, 10), newTestNet(t, 2, 20)
+	r := newTestRouter(t, a, b)
+	r.updateRoutingTable(4000, &linklayer.VirtualMAC{0x07}, b.port)
+
+	irt := NewNPDU().SetNetworkMessageType(InitializeRoutingTable)
+	irt.data = []byte{1, 0x0F, 0xA0, 2, 0} // network 4000 on port 2
+	a.send(t, irt)
+	expectNetMsg(t, a.rx, InitializeRoutingTableAck)
+
+	entry, ok := r.lookupRoute(4000)
+	if !ok || entry.Port != b.port || entry.NextHop == nil || !bytes.Equal(entry.NextHop.GetBytes(), []byte{0x07}) {
+		t.Errorf("route to 4000 = %+v, want port 2 through 07", entry)
+	}
+	expectNoNetMsg(t, b.rx, WhoIsRouterToNetwork)
 }
 
 // Ports are added and removed while traffic is routed; run with -race.

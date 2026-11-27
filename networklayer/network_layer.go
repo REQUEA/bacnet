@@ -161,10 +161,15 @@ func (e *CommonNetworkEntity) updateRoutingTable(net bacnet.NetworkNumber, nextH
 	e.routingMu.Lock()
 	defer e.routingMu.Unlock()
 	entry, ok := e.routingTable[net]
-	if !ok || !entry.via(port, nextHop) {
+	switch {
+	case !ok || !entry.via(port, nextHop):
 		// New route, or a different router: a busy mark on the old route
 		// does not apply to it.
 		entry = RoutingTableEntry{NextHop: nextHop, Port: port}
+	case nextHop != nil && len(nextHop.GetBytes()) > 0:
+		// The same route, whose next router was not known, as after
+		// Initialize-Routing-Table.
+		entry.NextHop = nextHop
 	}
 	e.routingTable[net] = entry
 }

@@ -51,7 +51,7 @@ const RouterBusyTimeout = 30 * time.Second
 const DefaultBusyHold = time.Second
 
 var (
-	ErrInvalidPortID   = errors.New("port ID must not be 0")
+	ErrInvalidPortID   = errors.New("port ID must be 1 to 255")
 	ErrDuplicatePortID = errors.New("port ID already in use")
 	ErrDuplicateDNET   = errors.New("network number already directly connected")
 	ErrUnknownPort     = errors.New("no such port")
@@ -137,13 +137,14 @@ func (e *RouterNetworkEntity) NUnitDataRequest(
 	return nil
 }
 
-// AddPort connects the router to a network. Port IDs and network numbers must
-// be unique. A port added after Start is announced right away: the new network
+// AddPort connects the router to a network. Port IDs, 1 to 255 (the one
+// octet of Initialize-Routing-Table, where 0 removes a route), and network
+// numbers must be unique. A port added after Start is announced right away: the new network
 // is advertised on the other ports, and the networks reachable through the
 // other ports are advertised on the new one.
 func (e *RouterNetworkEntity) AddPort(p *Port) error {
-	if p.ID == 0 {
-		return ErrInvalidPortID
+	if p.ID < 1 || p.ID > 255 {
+		return fmt.Errorf("%w: %d", ErrInvalidPortID, p.ID)
 	}
 	e.portsMu.Lock()
 	for _, existing := range e.ports {
@@ -821,6 +822,12 @@ func (e *RouterNetworkEntity) probeAnswered(dnet bacnet.NetworkNumber) {
 // table. Otherwise, each entry with a port ID of 0 removes the route to its
 // network, and each other one makes the network reachable through that port;
 // the routes to directly connected networks cannot be changed.
+//
+// An entry names a port, not the next router on it. A route already known
+// through that port keeps its next router; otherwise the router asks for it
+// with Who-Is-Router-To-Network on that port, and until an
+// I-Am-Router-To-Network answers, NPDUs for the network are broadcast there
+// with DNET, for the router to that network to forward.
 func (e *RouterNetworkEntity) handleInitializeRoutingTable(source *Port, sadr bacnet.MAC, npdu *NPDU) error {
 	data := bytes.NewBuffer(npdu.data)
 	numberOfPorts, err := data.ReadByte()
@@ -873,7 +880,13 @@ func (e *RouterNetworkEntity) handleInitializeRoutingTable(source *Port, sadr ba
 			continue
 		}
 		p.SetPortInfo(bytes.Clone(u.portInfo))
+		if r, ok := e.lookupRoute(u.dnet); ok && r.Port == p && r.NextHop != nil && len(r.NextHop.GetBytes()) > 0 {
+			continue // already routed through p, next router known
+		}
 		e.updateRoutingTable(u.dnet, nil, p)
+		if err := p.Broadcast(NewWhoIsRouterToNetworkNPDU(u.dnet)); err != nil {
+			logger.Error("Who-Is-Router-To-Network ", u.dnet, " on port ", p.ID, " failed: ", err)
+		}
 	}
 	return e.reply(source, sadr, npdu, ack)
 }
