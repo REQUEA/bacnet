@@ -994,11 +994,8 @@ func (sh *ServiceHandler) SubscribeCOV(
 		dest, true, networklayer.NormalPriority, data,
 	)
 	resp := future.WaitResponse(ctx)
-	if resp == nil {
-		return fmt.Errorf("SubscribeCOV: timeout or cancelled")
-	}
-	if resp.Type != applicationlayer.ResponseConfirm {
-		return fmt.Errorf("SubscribeCOV: request failed (type %d)", resp.Type)
+	if err := responseError(ctx, "SubscribeCOV", resp); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1028,11 +1025,8 @@ func (sh *ServiceHandler) CancelCOV(
 		dest, true, networklayer.NormalPriority, data,
 	)
 	resp := future.WaitResponse(ctx)
-	if resp == nil {
-		return fmt.Errorf("CancelCOV: timeout or cancelled")
-	}
-	if resp.Type != applicationlayer.ResponseConfirm {
-		return fmt.Errorf("CancelCOV: request failed (type %d)", resp.Type)
+	if err := responseError(ctx, "CancelCOV", resp); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1083,11 +1077,8 @@ func (sh *ServiceHandler) SubscribeCOVProperty(
 		dest, true, networklayer.NormalPriority, data,
 	)
 	resp := future.WaitResponse(ctx)
-	if resp == nil {
-		return fmt.Errorf("SubscribeCOVProperty: timeout or cancelled")
-	}
-	if resp.Type != applicationlayer.ResponseConfirm {
-		return fmt.Errorf("SubscribeCOVProperty: request failed (type %d)", resp.Type)
+	if err := responseError(ctx, "SubscribeCOVProperty", resp); err != nil {
+		return err
 	}
 	return nil
 }

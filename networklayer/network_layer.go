@@ -289,6 +289,18 @@ const (
 	RejectReasonAddressingError    RejectReason = 6
 )
 
+var networkRejectReasonNames = [...]string{
+	"other", "no route", "router busy", "unknown network message type",
+	"message too long", "security error", "addressing error",
+}
+
+func (r RejectReason) String() string {
+	if int(r) < len(networkRejectReasonNames) {
+		return networkRejectReasonNames[r]
+	}
+	return fmt.Sprintf("reject reason %d", uint8(r))
+}
+
 // NewRejectMessageToNetworkNPDU builds a Reject-Message-To-Network for dnet.
 func NewRejectMessageToNetworkNPDU(reason RejectReason, dnet bacnet.NetworkNumber) *NPDU {
 	result := NewNPDU().SetNetworkMessageType(RejectMessageToNetwork)

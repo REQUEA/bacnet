@@ -364,11 +364,8 @@ func (sh *ServiceHandler) ReadRange(
 		dest, true, networklayer.NormalPriority, data,
 	)
 	resp := future.WaitResponse(ctx)
-	if resp == nil {
-		return nil, fmt.Errorf("ReadRange: timeout or cancelled")
-	}
-	if resp.Type != applicationlayer.ResponseConfirm {
-		return nil, fmt.Errorf("ReadRange: request failed (response type %d)", resp.Type)
+	if err := responseError(ctx, "ReadRange", resp); err != nil {
+		return nil, err
 	}
 	ack, err := UnmarshalReadRangeAck(resp.Indication.Data)
 	if err != nil {

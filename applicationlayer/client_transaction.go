@@ -168,7 +168,7 @@ type clientRequestTimerEvent struct {
 
 func (e *clientRequestTimerEvent) Exec() {
 	tr := e.transaction
-	tr.resolveFuture(&ConfServResponse{Type: ResponseAbort, Indication: nil})
+	tr.resolveFuture(&ConfServResponse{Type: ResponseTimeout})
 	tr.applicationEntity.removeClientTransaction(tr.ID)
 }
 
@@ -195,7 +195,7 @@ type clientSegmentTimerEvent struct {
 
 func (e *clientSegmentTimerEvent) Exec() {
 	tr := e.transaction
-	tr.resolveFuture(&ConfServResponse{Type: ResponseAbort, Indication: nil})
+	tr.resolveFuture(&ConfServResponse{Type: ResponseTimeout})
 	tr.applicationEntity.removeClientTransaction(tr.ID)
 }
 
@@ -414,16 +414,16 @@ func (s *ClientTransactionAwaitConfirmationState) HandleErrorPdu(indication *net
 		ExpectedReply: false,
 		Data:          errorData,
 	}
-	tr.resolveFuture(&ConfServResponse{Type: ResponseReject, Indication: apduInd})
+	tr.resolveFuture(&ConfServResponse{Type: ResponseError, Indication: apduInd})
 	tr.applicationEntity.removeClientTransaction(tr.ID)
 }
 
-func (s *ClientTransactionAwaitConfirmationState) HandleRejectPdu(indication *networklayer.NPDUIndication, _ int) {
+func (s *ClientTransactionAwaitConfirmationState) HandleRejectPdu(indication *networklayer.NPDUIndication, reason int) {
 	// RejectPDU_Received
 	tr := s.transaction
 	tr.RequestTimer.Stop()
 	apduInd := &APDUIndication{Source: indication.Source, ExpectedReply: false}
-	tr.resolveFuture(&ConfServResponse{Type: ResponseAbort, Indication: apduInd})
+	tr.resolveFuture(&ConfServResponse{Type: ResponseReject, Indication: apduInd, Reason: uint8(reason)}) //nolint:gosec // reasons are one octet
 	tr.applicationEntity.removeClientTransaction(tr.ID)
 }
 
@@ -432,11 +432,11 @@ func (s *ClientTransactionAwaitConfirmationState) HandleSegmentAckPdu(*networkla
 	// Drop PDU
 }
 
-func (s *ClientTransactionAwaitConfirmationState) HandleAbortPdu(_ int) {
+func (s *ClientTransactionAwaitConfirmationState) HandleAbortPdu(reason int) {
 	// AbortPDU_Received
 	tr := s.transaction
 	tr.RequestTimer.Stop()
-	tr.resolveFuture(&ConfServResponse{Type: ResponseAbort, Indication: nil})
+	tr.resolveFuture(&ConfServResponse{Type: ResponseAbort, Reason: uint8(reason)}) //nolint:gosec // reasons are one octet
 	tr.applicationEntity.removeClientTransaction(tr.ID)
 }
 
@@ -492,7 +492,7 @@ func (s *ClientTransactionSegmentedRequestState) HandleSimpleAckPdu(
 				logger.Error("could not send Abort PDU: ", err)
 			}
 		}
-		// TODO: issue a ABORT.indication to the local application program
+		tr.resolveFuture(localAbort)
 		// Discard transaction
 		tr.applicationEntity.removeClientTransaction(tr.ID)
 	}
@@ -557,7 +557,7 @@ func (s *ClientTransactionSegmentedRequestState) HandleComplexAckPdu(
 					logger.Error("could not send Abort PDU: ", err)
 				}
 			}
-			// TODO: issue a ABORT.indication to the local application program
+			tr.resolveFuture(localAbort)
 			// Discard transaction
 			tr.applicationEntity.removeClientTransaction(tr.ID)
 		}
@@ -593,17 +593,17 @@ func (s *ClientTransactionSegmentedRequestState) HandleComplexAckPdu(
 					logger.Error("could not send Abort PDU: ", err)
 				}
 			}
-			// TODO: issue a ABORT.indication to the local application program
+			tr.resolveFuture(localAbort)
 			tr.applicationEntity.removeClientTransaction(tr.ID)
 		}
 	}
 }
-func (s *ClientTransactionSegmentedRequestState) HandleErrorPdu(indication *networklayer.NPDUIndication, _ *ErrorHeader, _ []byte) {
+func (s *ClientTransactionSegmentedRequestState) HandleErrorPdu(indication *networklayer.NPDUIndication, _ *ErrorHeader, errorData []byte) {
 	tr := s.transaction
 	if tr.SentAllSegments {
 		// ErrorPDU_Received
 		tr.SegmentTimer.Stop()
-		// TODO: issue CONF_SERV.confirm(-) to the local application
+		tr.resolveFuture(&ConfServResponse{Type: ResponseError, Indication: &APDUIndication{Source: indication.Source, Data: errorData}})
 		// Discard transaction
 		tr.applicationEntity.removeClientTransaction(tr.ID)
 	} else {
@@ -625,17 +625,17 @@ func (s *ClientTransactionSegmentedRequestState) HandleErrorPdu(indication *netw
 				logger.Error("could not send Abort PDU: ", err)
 			}
 		}
-		// TODO: issue a ABORT.indication to the local application program
+		tr.resolveFuture(localAbort)
 		// Discard transaction
 		tr.applicationEntity.removeClientTransaction(tr.ID)
 	}
 }
-func (s *ClientTransactionSegmentedRequestState) HandleRejectPdu(indication *networklayer.NPDUIndication, _ int) {
+func (s *ClientTransactionSegmentedRequestState) HandleRejectPdu(indication *networklayer.NPDUIndication, reason int) {
 	// RejectPDU_Received
 	tr := s.transaction
 	tr.SegmentTimer.Stop()
 	apduInd := &APDUIndication{Source: indication.Source, ExpectedReply: false}
-	tr.resolveFuture(&ConfServResponse{Type: ResponseAbort, Indication: apduInd})
+	tr.resolveFuture(&ConfServResponse{Type: ResponseReject, Indication: apduInd, Reason: uint8(reason)}) //nolint:gosec // reasons are one octet
 	tr.applicationEntity.removeClientTransaction(tr.ID)
 }
 func (s *ClientTransactionSegmentedRequestState) HandleSegmentAckPdu(_ *networklayer.NPDUIndication, header *SegmentAckHeader) {
@@ -663,11 +663,11 @@ func (s *ClientTransactionSegmentedRequestState) HandleSegmentAckPdu(_ *networkl
 		tr.fillWindow()
 	}
 }
-func (s *ClientTransactionSegmentedRequestState) HandleAbortPdu(_ int) {
+func (s *ClientTransactionSegmentedRequestState) HandleAbortPdu(reason int) {
 	// AbortPDU_Received
 	tr := s.transaction
 	tr.SegmentTimer.Stop()
-	tr.resolveFuture(&ConfServResponse{Type: ResponseAbort, Indication: nil})
+	tr.resolveFuture(&ConfServResponse{Type: ResponseAbort, Reason: uint8(reason)}) //nolint:gosec // reasons are one octet
 	tr.applicationEntity.removeClientTransaction(tr.ID)
 }
 
@@ -709,7 +709,7 @@ func (s *ClientTransactionSegmentedConfState) HandleSimpleAckPdu(
 			logger.Error("could not send Abort PDU: ", err)
 		}
 	}
-	// TODO: send ABORT.indication to user layer (InvalidApduInThisState)
+	tr.resolveFuture(localAbort)
 	// Discard transaction
 	tr.applicationEntity.removeClientTransaction(tr.ID)
 }
@@ -739,7 +739,7 @@ func (s *ClientTransactionSegmentedConfState) HandleComplexAckPdu(
 					logger.Error("could not send Abort PDU: ", err)
 				}
 			}
-			tr.resolveFuture(&ConfServResponse{Type: ResponseAbort, Indication: nil})
+			tr.resolveFuture(localAbort)
 			tr.applicationEntity.removeClientTransaction(tr.ID)
 			return
 		}
@@ -885,7 +885,7 @@ func (s *ClientTransactionSegmentedConfState) HandleComplexAckPdu(
 				logger.Error("could not send Abort PDU: ", err)
 			}
 		}
-		// TODO: send ABORT.indication to the user layer
+		tr.resolveFuture(localAbort)
 		// Discard transaction
 		tr.applicationEntity.removeClientTransaction(tr.ID)
 	}
@@ -916,7 +916,7 @@ func (s *ClientTransactionSegmentedConfState) HandleErrorPdu(
 		}
 	}
 	apduInd := &APDUIndication{Source: indication.Source, ExpectedReply: false, Data: payload}
-	tr.resolveFuture(&ConfServResponse{Type: ResponseReject, Indication: apduInd})
+	tr.resolveFuture(&ConfServResponse{Type: ResponseError, Indication: apduInd})
 	tr.applicationEntity.removeClientTransaction(tr.ID)
 }
 
@@ -943,8 +943,7 @@ func (s *ClientTransactionSegmentedConfState) HandleRejectPdu(
 			logger.Error("could not send Abort PDU: ", err)
 		}
 	}
-	apduInd := &APDUIndication{Source: indication.Source, ExpectedReply: false}
-	tr.resolveFuture(&ConfServResponse{Type: ResponseAbort, Indication: apduInd})
+	tr.resolveFuture(localAbort)
 	tr.applicationEntity.removeClientTransaction(tr.ID)
 }
 
@@ -968,16 +967,16 @@ func (s *ClientTransactionSegmentedConfState) HandleSegmentAckPdu(indication *ne
 			logger.Error("could not send Abort PDU: ", err)
 		}
 	}
-	// TODO: send ABORT.indication to the user layer
+	tr.resolveFuture(localAbort)
 	// Discard transaction
 	tr.applicationEntity.removeClientTransaction(tr.ID)
 }
 
-func (s *ClientTransactionSegmentedConfState) HandleAbortPdu(_ int) {
+func (s *ClientTransactionSegmentedConfState) HandleAbortPdu(reason int) {
 	// AbortPDU_Received
 	tr := s.transaction
 	tr.SegmentTimer.Stop()
-	tr.resolveFuture(&ConfServResponse{Type: ResponseAbort, Indication: nil})
+	tr.resolveFuture(&ConfServResponse{Type: ResponseAbort, Reason: uint8(reason)}) //nolint:gosec // reasons are one octet
 	tr.applicationEntity.removeClientTransaction(tr.ID)
 }
 
