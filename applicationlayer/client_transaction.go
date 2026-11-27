@@ -1,6 +1,8 @@
 package applicationlayer
 
 import (
+	"time"
+
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/logger"
 	"github.com/REQUEA/bacnet/networklayer"
@@ -28,6 +30,10 @@ type ClientTransaction struct {
 	future                *ConfServFuture
 	lastSentSeqNum        uint
 	expectedReply         bool
+	// requestApdu is the unsegmented request as sent, to send it again.
+	requestApdu []byte
+	// segmentTimeout is Tseg; a segmented answer gets 4 Tseg per segment.
+	segmentTimeout time.Duration
 
 	// Response consistency state (set from first response segment)
 	initialResponseServiceChoice bacnet.BACnetConfirmedServiceChoice
@@ -166,10 +172,42 @@ type clientRequestTimerEvent struct {
 	transaction *ClientTransaction
 }
 
+// Exec handles the end of the request timer while awaiting the answer: the
+// request is sent again, with the same invoke ID, until it has been sent
+// Number_Of_APDU_Retries more times; then it fails (ASHRAE 135, 5.4.4.3,
+// TimeoutUnsegmented, TimeoutSegmented and FinalTimeout).
 func (e *clientRequestTimerEvent) Exec() {
 	tr := e.transaction
+	if _, ok := tr.state.(*ClientTransactionAwaitConfirmationState); !ok {
+		return // the timer ended as the state changed
+	}
+	if uint(tr.RetryCount) < tr.NumberOfApduRetries {
+		tr.RetryCount++
+		logger.Tracef("no answer to invokeID=%d: sending the request again (%d)", tr.ID.InvokeID, tr.RetryCount)
+		tr.sendAgain()
+		return
+	}
 	tr.resolveFuture(&ConfServResponse{Type: ResponseTimeout})
 	tr.applicationEntity.removeClientTransaction(tr.ID)
+}
+
+// sendAgain sends the request again, from its first segment if it is
+// segmented.
+func (t *ClientTransaction) sendAgain() {
+	if t.requestApdu != nil {
+		if err := t.applicationEntity.networkEntity.NUnitDataRequest(t.Dest, t.expectedReply, t.Priority, t.requestApdu); err != nil {
+			logger.Error("could not send ConfirmedServiceRequest: ", err)
+		}
+		t.RequestTimer.Rearm()
+		return
+	}
+	t.SentAllSegments = false
+	t.SegmentRetryCount = 0
+	t.InitialSequenceNumber = 0
+	t.requestOffset = 0
+	t.ActualWindowSize = 1
+	t.state = &ClientTransactionSegmentedRequestState{t}
+	t.fillWindow()
 }
 
 // clientNetworkRejectEvent ends a transaction whose request a router rejected.
@@ -193,10 +231,33 @@ type clientSegmentTimerEvent struct {
 	transaction *ClientTransaction
 }
 
+// Exec handles the end of the segment timer. Sending a segmented request,
+// the window is sent again until it has been sent Number_Of_APDU_Retries
+// more times (ASHRAE 135, 5.4.4.2, Timeout and FinalTimeout). Receiving a
+// segmented answer, no segment came for 4 Tseg (5.4.4.4, Timeout).
 func (e *clientSegmentTimerEvent) Exec() {
 	tr := e.transaction
+	switch tr.state.(type) {
+	case *ClientTransactionSegmentedRequestState:
+		if tr.SegmentRetryCount < tr.NumberOfApduRetries {
+			tr.SegmentRetryCount++
+			logger.Tracef("no SegmentAck for invokeID=%d: sending the window again (%d)", tr.ID.InvokeID, tr.SegmentRetryCount)
+			tr.fillWindow()
+			return
+		}
+	case *ClientTransactionSegmentedConfState:
+	default:
+		return // the timer ended as the state changed
+	}
 	tr.resolveFuture(&ConfServResponse{Type: ResponseTimeout})
 	tr.applicationEntity.removeClientTransaction(tr.ID)
+}
+
+// awaitSegments starts the segment timer for a segmented answer: 4 Tseg
+// for each segment (ASHRAE 135, 5.4.4.4).
+func (t *ClientTransaction) awaitSegments() {
+	t.SegmentTimer.SetDuration(4 * t.segmentTimeout)
+	t.SegmentTimer.Rearm()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -317,11 +378,16 @@ func (s *ClientTransactionIdleState) HandleConfServRequest(
 			return
 		}
 		confReqBytes = append(confReqBytes, tr.requestPdu...)
+		tr.requestApdu = confReqBytes
+		tr.Dest = dest
+		tr.Priority = priority
+		tr.expectedReply = expectedReply
+		tr.RetryCount = 0
 		err = tr.applicationEntity.networkEntity.NUnitDataRequest(dest, expectedReply, priority, confReqBytes)
 		if err != nil {
 			logger.Error("could not send ConfirmedServiceRequest: ", err)
 		}
-		tr.RequestTimer.Start()
+		tr.RequestTimer.Rearm()
 		tr.state = &ClientTransactionAwaitConfirmationState{tr}
 	}
 }
@@ -383,7 +449,7 @@ func (s *ClientTransactionAwaitConfirmationState) HandleComplexAckPdu(
 					logger.Error("could not send SegmentAck PDU: ", err)
 				}
 			}
-			tr.SegmentTimer.Start()
+			tr.awaitSegments()
 			tr.LastSequenceNumber = 0
 			tr.InitialSequenceNumber = 0
 			tr.DuplicateCount = 0
@@ -532,7 +598,7 @@ func (s *ClientTransactionSegmentedRequestState) HandleComplexAckPdu(
 						logger.Error("could not send SegmentACK PDU: ", err)
 					}
 				}
-				tr.SegmentTimer.Start()
+				tr.awaitSegments()
 				tr.LastSequenceNumber = 0
 				tr.InitialSequenceNumber = 0
 				tr.DuplicateCount = 0
@@ -644,7 +710,7 @@ func (s *ClientTransactionSegmentedRequestState) HandleSegmentAckPdu(_ *networkl
 		if tr.SentAllSegments && header.SequenceNumber == tr.lastSentSeqNum {
 			// FinalACK_Received
 			tr.SegmentTimer.Stop()
-			tr.RequestTimer.Start()
+			tr.RequestTimer.Rearm()
 			tr.state = &ClientTransactionAwaitConfirmationState{tr}
 		} else {
 			// NewACK_Received

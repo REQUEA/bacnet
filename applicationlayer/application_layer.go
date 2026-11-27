@@ -457,6 +457,49 @@ func (ae *ApplicationEntity) nextClientInvokeID() uint {
 	return ae.clientInvokeID
 }
 
+// clientTiming returns the APDU timeout, the segment timeout and the number
+// of retries of this device's requests: the APDU_Timeout,
+// APDU_Segment_Timeout and Number_Of_APDU_Retries of the local device, or
+// defaults for those the service layer does not give.
+func (ae *ApplicationEntity) clientTiming() (apdu, segment time.Duration, retries uint) {
+	apdu, segment, retries = defaultClientApduTimeout, defaultClientSegmentTimeout, defaultClientApduRetries
+	sl, ok := ae.serviceLayer.(interface{ Device() *objectmodel.Device })
+	if !ok {
+		return apdu, segment, retries
+	}
+	dev := sl.Device()
+	if dev == nil {
+		return apdu, segment, retries
+	}
+	devObj := dev.DeviceObject()
+	if v, ok := unsignedProperty(devObj, bacnet.ApduTimeout); ok && v > 0 {
+		apdu = time.Duration(v) * time.Millisecond //nolint:gosec // milliseconds
+	}
+	if v, ok := unsignedProperty(devObj, bacnet.ApduSegmentTimeout); ok && v > 0 {
+		segment = time.Duration(v) * time.Millisecond //nolint:gosec // milliseconds
+	}
+	if v, ok := unsignedProperty(devObj, bacnet.NumberOfApduRetries); ok {
+		retries = uint(v)
+	}
+	return apdu, segment, retries
+}
+
+// unsignedProperty returns the value of an Unsigned property of obj.
+func unsignedProperty(obj interface {
+	GetProperty(bacnet.PropertyIdentifier) objectmodel.Property
+}, id bacnet.PropertyIdentifier,
+) (uint64, bool) {
+	p := obj.GetProperty(id)
+	if p == nil {
+		return 0, false
+	}
+	u, ok := p.GetValue().(*encoding.Unsigned)
+	if !ok {
+		return 0, false
+	}
+	return u.Value(), true
+}
+
 func (ae *ApplicationEntity) SendConfServRequest(
 	serviceChoice bacnet.BACnetConfirmedServiceChoice,
 	dest *bacnet.BACnetAddress,
@@ -481,8 +524,11 @@ func (ae *ApplicationEntity) SendConfServRequest(
 
 	transaction.serviceChoice = serviceChoice
 	transaction.requestPdu = data
-	transaction.RequestTimer = NewTransactionTimer(defaultClientApduTimeout, transaction.OnRequestTimerFired)
-	transaction.SegmentTimer = NewTransactionTimer(defaultClientSegmentTimeout, transaction.OnSegmentTimerFired)
+	apduTimeout, segmentTimeout, retries := ae.clientTiming()
+	transaction.RequestTimer = NewTransactionTimer(apduTimeout, transaction.OnRequestTimerFired)
+	transaction.SegmentTimer = NewTransactionTimer(segmentTimeout, transaction.OnSegmentTimerFired)
+	transaction.segmentTimeout = segmentTimeout
+	transaction.NumberOfApduRetries = retries
 
 	future := &ConfServFuture{c: make(chan *ConfServResponse, 1)}
 	transaction.future = future
@@ -704,6 +750,9 @@ const (
 
 	// defaultClientSegmentTimeout is the default segment timer for client segmented transactions.
 	defaultClientSegmentTimeout = 5 * time.Second
+	// defaultClientApduRetries is the default number of times a request is
+	// sent again when no answer comes.
+	defaultClientApduRetries = 3
 
 	complexAckUnsegHeaderLen = 3 // type+flags, invoke-id, service-ack-choice
 	complexAckSegHeaderLen   = 5 // type+flags, invoke-id, seq-no, window-size, service-ack-choice
