@@ -32,6 +32,7 @@ type fixture struct {
 	gw     *Gateway
 	client *servicelayer.ServiceHandler
 	db     *objectmodel.ObjectDatabase
+	phys   *linklayer.VirtualNetwork
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -68,7 +69,7 @@ func newFixture(t *testing.T) *fixture {
 	sh := servicelayer.NewServiceHandler(ae, db)
 	cp.Start()
 
-	return &fixture{gw: New(router), client: sh, db: db}
+	return &fixture{gw: New(router), client: sh, db: db, phys: phys}
 }
 
 func newDevice(instance uint32, name string) *objectmodel.Device {
@@ -133,7 +134,7 @@ func TestGatewayDiscoveryAndRead(t *testing.T) {
 	// Two devices with the same object identifiers, as is normal for a gateway.
 	addMeter(t, vn, 1, 11.5)
 	addMeter(t, vn, 2, 22.5)
-	f.gw.Start()
+	mustStart(t, f.gw)
 
 	if err := f.client.WhoIs(nil, nil); err != nil {
 		t.Fatal(err)
@@ -165,7 +166,7 @@ func TestGatewayConcurrentReads(t *testing.T) {
 	for i := uint32(1); i <= 5; i++ {
 		devices = append(devices, addMeter(t, vn, i, float32(i)*10))
 	}
-	f.gw.Start()
+	mustStart(t, f.gw)
 
 	var wg sync.WaitGroup
 	for _, d := range devices {
@@ -198,7 +199,7 @@ func TestGatewaySegmentedResponse(t *testing.T) {
 	if err := vd.AddObject(objectmodel.NewCharacterStringValueObject(1, "Long", long)); err != nil {
 		t.Fatal(err)
 	}
-	f.gw.Start()
+	mustStart(t, f.gw)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -213,7 +214,7 @@ func TestGatewaySegmentedResponse(t *testing.T) {
 
 func TestGatewayAddAndRemoveAfterStart(t *testing.T) {
 	f := newFixture(t)
-	f.gw.Start()
+	mustStart(t, f.gw)
 
 	// A virtual network added after start is announced by the router, and a
 	// device added after start announces itself without a Who-Is.
@@ -384,7 +385,7 @@ func TestGatewayFieldReadWrite(t *testing.T) {
 	if err := vd.AddObject(sp); err != nil {
 		t.Fatal(err)
 	}
-	f.gw.Start()
+	mustStart(t, f.gw)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -429,7 +430,7 @@ func TestGatewayFieldReadWrite(t *testing.T) {
 // or another virtual network.
 func TestGatewayDeviceReAdded(t *testing.T) {
 	f := newFixture(t)
-	f.gw.Start()
+	mustStart(t, f.gw)
 	vn, err := f.gw.AddVirtualNetwork(VirtualNetworkConfig{PortID: 2, Network: virtNet})
 	if err != nil {
 		t.Fatal(err)
@@ -495,5 +496,12 @@ func TestNetworkPortNameTaken(t *testing.T) {
 	name := vd.NetworkPort().GetProperty(bacnet.ObjectName).GetValue().(*encoding.CharacterString).Value()
 	if want := taken + " (3)"; name != want {
 		t.Errorf("Network_Port named %q, want %q", name, want)
+	}
+}
+
+func mustStart(t *testing.T, gw *Gateway) {
+	t.Helper()
+	if err := gw.Start(); err != nil {
+		t.Fatal(err)
 	}
 }

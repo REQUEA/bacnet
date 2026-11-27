@@ -62,7 +62,7 @@ func TestGatewayNetworkPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.gw.Start()
+	mustStart(t, f.gw)
 
 	t.Run("virtual device", func(t *testing.T) {
 		f.waitRemote(t, 42)
@@ -166,7 +166,7 @@ func TestGatewayRequestToUnknownNetworkFailsFast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.gw.Start()
+	mustStart(t, f.gw)
 
 	for name, sh := range map[string]interface {
 		ReadProperty(context.Context, *bacnet.BACnetAddress, uint16, uint32, bacnet.PropertyIdentifier, *uint) (any, error)

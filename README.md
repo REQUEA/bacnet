@@ -82,7 +82,11 @@ err = vd.AddObject(ai)
 // Must be set before Start.
 rd, err := gw.SetRouterDevice(routerDevice)
 
-gw.Start() // starts the router and sends I-Am for every device
+// Optional: check that no other router announces the virtual networks'
+// numbers before connecting them (Start then fails with ErrNetworkInUse).
+gw.SetNetworkProbe(2 * time.Second)
+
+err = gw.Start() // starts the router and sends I-Am for every device
 
 // Later, when the field value changes:
 ai.SetPresentValue(v)

@@ -179,7 +179,9 @@ func main() {
 	if err := datalink.Start(); err != nil {
 		log.Fatalf("start datalink: %v", err)
 	}
-	gw.Start()
+	if err := gw.Start(); err != nil {
+		log.Fatalf("start gateway: %v", err)
+	}
 	log.Infof("gateway started: BACnet/IP network %d on %s:%d, virtual network %d with %d devices",
 		*ipNet, localIP, *port, *vNet, len(devices))
 

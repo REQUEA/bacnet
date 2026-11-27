@@ -30,7 +30,7 @@ func TestGatewayDatabaseRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.gw.Start()
+	mustStart(t, f.gw)
 	f.waitRemote(t, 42)
 	router := f.waitRemote(t, 100).Address()
 

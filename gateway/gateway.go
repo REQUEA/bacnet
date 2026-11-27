@@ -19,7 +19,8 @@
 //	vd, _ := vnet.AddDevice(gateway.VirtualDeviceConfig{Device: dev})
 //	_ = vd.AddObject(ai)
 //	_, _ = gw.SetRouterDevice(routerDev)        // optional, before Start
-//	gw.Start()                                  // instead of router.Start()
+//	gw.SetNetworkProbe(2 * time.Second)         // optional: check network numbers
+//	err := gw.Start()                           // instead of router.Start()
 //
 // Virtual networks and devices can be added and removed before or after Start.
 //
@@ -40,6 +41,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/applicationlayer"
@@ -60,6 +62,7 @@ var (
 	ErrMACTooShort       = errors.New("device instance does not fit in the virtual MAC")
 	ErrStarted           = errors.New("gateway already started")
 	ErrRouterDeviceSet   = errors.New("router device already set")
+	ErrNetworkInUse      = errors.New("network number announced by another router")
 )
 
 // Gateway manages the virtual networks behind a router.
@@ -72,6 +75,7 @@ type Gateway struct {
 	instances    map[uint32]struct{}
 	started      bool
 	routerDevice *RouterDevice
+	probeWait    time.Duration
 }
 
 // New creates a gateway around router. Physical ports are added to the
@@ -92,17 +96,63 @@ func (g *Gateway) Router() *networklayer.RouterNetworkEntity { return g.router }
 // virtual devices of this gateway.
 func (g *Gateway) RemoteDeviceCache() *objectmodel.RemoteDeviceCache { return g.remoteCache }
 
+// SetNetworkProbe makes the gateway check, before connecting a virtual
+// network, that no other router announces its network number: Start and
+// AddVirtualNetwork on a started gateway broadcast Who-Is-Router-To-Network
+// for it and wait up to wait for an answer, failing with ErrNetworkInUse if
+// one comes. 0, the default, disables the check. Whatever the setting, the
+// router logs an I-Am-Router-To-Network that announces one of its networks.
+func (g *Gateway) SetNetworkProbe(wait time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.probeWait = wait
+}
+
+// probe returns ErrNetworkInUse if another router announces one of dnets,
+// when the network probe is enabled.
+func (g *Gateway) probe(dnets ...bacnet.NetworkNumber) error {
+	g.mu.Lock()
+	wait := g.probeWait
+	g.mu.Unlock()
+	if wait <= 0 || len(dnets) == 0 {
+		return nil
+	}
+	if inUse := g.router.ProbeNetworks(wait, dnets...); len(inUse) > 0 {
+		return fmt.Errorf("%w: %v", ErrNetworkInUse, inUse)
+	}
+	return nil
+}
+
 // Start starts the router and makes every virtual device announce itself with
 // I-Am. Devices added later announce themselves when added. Calling Start
 // more than once has no effect.
-func (g *Gateway) Start() {
+//
+// With SetNetworkProbe, Start first checks that no other router announces
+// the virtual networks' numbers, and fails with ErrNetworkInUse, without
+// starting, if one does.
+func (g *Gateway) Start() error {
 	g.mu.Lock()
 	if g.started {
 		g.mu.Unlock()
-		return
+		return nil
+	}
+	networks := g.networkList()
+	g.mu.Unlock()
+	dnets := make([]bacnet.NetworkNumber, 0, len(networks))
+	for _, vn := range networks {
+		dnets = append(dnets, vn.number)
+	}
+	if err := g.probe(dnets...); err != nil {
+		return err
+	}
+
+	g.mu.Lock()
+	if g.started {
+		g.mu.Unlock()
+		return nil
 	}
 	g.started = true
-	networks := g.networkList()
+	networks = g.networkList()
 	rd := g.routerDevice
 	g.mu.Unlock()
 
@@ -116,6 +166,7 @@ func (g *Gateway) Start() {
 			d.announce()
 		}
 	}
+	return nil
 }
 
 func (g *Gateway) isStarted() bool {
@@ -143,9 +194,19 @@ type VirtualNetworkConfig struct {
 }
 
 // AddVirtualNetwork creates a virtual network and connects the router to it.
+// On a started gateway with SetNetworkProbe, it fails with ErrNetworkInUse if
+// another router announces the network number.
 func (g *Gateway) AddVirtualNetwork(cfg VirtualNetworkConfig) (*VirtualNetwork, error) {
 	if cfg.Network == bacnet.LocalDNET || cfg.Network == bacnet.BroadcastDNET {
 		return nil, fmt.Errorf("invalid network number %d", cfg.Network)
+	}
+	if g.VirtualNetwork(cfg.Network) != nil {
+		return nil, fmt.Errorf("%w: %d", ErrDuplicateNetwork, cfg.Network)
+	}
+	if g.isStarted() {
+		if err := g.probe(cfg.Network); err != nil {
+			return nil, err
+		}
 	}
 	vnet, err := linklayer.NewVirtualNetwork(linklayer.VirtualNetworkConfig{
 		MACLength:    cfg.MACLength,

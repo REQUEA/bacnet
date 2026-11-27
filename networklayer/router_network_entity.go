@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -35,6 +35,11 @@ type RouterNetworkEntity struct {
 	busyMu    sync.Mutex
 	congested map[*Port]time.Time
 	busyHold  time.Duration
+
+	// probeMu guards probes: the channels of ProbeNetworks calls waiting
+	// for an I-Am-Router-To-Network listing a network.
+	probeMu sync.Mutex
+	probes  map[bacnet.NetworkNumber][]chan<- bacnet.NetworkNumber
 }
 
 // RouterBusyTimeout is how long a route stays unavailable after its next hop
@@ -65,6 +70,7 @@ func NewRouterNetworkEntity() *RouterNetworkEntity {
 		now:       time.Now,
 		congested: make(map[*Port]time.Time),
 		busyHold:  DefaultBusyHold,
+		probes:    make(map[bacnet.NetworkNumber][]chan<- bacnet.NetworkNumber),
 	}
 	return &result
 }
@@ -706,127 +712,218 @@ func (e *RouterNetworkEntity) handleWhoIsRouterToNetwork(source *Port, sadr bacn
 }
 
 func (e *RouterNetworkEntity) handleIAmRouterToNetwork(source *Port, sadr bacnet.MAC, npdu *NPDU) error {
-	logger.Trace("hanlde I-Am-Router-To-Network")
+	logger.Trace("handle I-Am-Router-To-Network")
 	if len(npdu.data)%2 != 0 {
 		return fmt.Errorf("malformed I-Am-Router-To-Network payload")
 	}
-	data := bytes.NewBuffer(npdu.data)
-	dnets := make([]bacnet.NetworkNumber, 0)
-	for {
-		var net bacnet.NetworkNumber
-		err := binary.Read(data, binary.BigEndian, &net)
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return fmt.Errorf("error while parsing I-Am-Router-To-Network payload: %w", err)
-		}
-		e.updateRoutingTable(net, sadr, source)
-		dnets = append(dnets, net)
+	direct := make(map[bacnet.NetworkNumber]bool)
+	for _, p := range e.portsSnapshot() {
+		direct[p.Dnet] = true
 	}
-	var err error
+	dnets := make([]bacnet.NetworkNumber, 0, len(npdu.data)/2)
+	for i := 0; i < len(npdu.data); i += 2 {
+		dnet := bacnet.NetworkNumber(binary.BigEndian.Uint16(npdu.data[i:]))
+		e.probeAnswered(dnet)
+		if direct[dnet] {
+			// Network numbers must be unique on the internetwork: another
+			// router claims a network this one is connected to.
+			logger.Error("network number conflict: ", sadr, " on port ", source.ID,
+				" announces network ", dnet, ", which is directly connected")
+			continue
+		}
+		e.updateRoutingTable(dnet, sadr, source)
+		dnets = append(dnets, dnet)
+	}
+	if len(dnets) == 0 {
+		return nil
+	}
+	var errs []error
 	for _, p := range e.portsSnapshot() {
 		if p.Dnet != source.Dnet {
-			err = e.sendIAmRouterToNetwork(p, dnets...)
-			if err != nil { //nolint:staticcheck // TODO: log error
+			if err := e.sendIAmRouterToNetwork(p, dnets...); err != nil {
+				errs = append(errs, fmt.Errorf("port %d: %w", p.ID, err))
 			}
 		}
 	}
-	if err != nil {
-		return fmt.Errorf("could not relay I-Am-Router-To-Network on some ports")
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("relaying I-Am-Router-To-Network: %w", err)
 	}
 	return nil
 }
 
+// ProbeNetworks returns those of dnets that another router announces: a
+// route to them is already known, or an I-Am-Router-To-Network listing them
+// arrives within wait of the Who-Is-Router-To-Network the router broadcasts
+// for each on all its ports, except the one connected to it. Network numbers
+// must be unique on the internetwork; probing a network before connecting
+// it detects a conflict that would otherwise split its traffic.
+func (e *RouterNetworkEntity) ProbeNetworks(wait time.Duration, dnets ...bacnet.NetworkNumber) []bacnet.NetworkNumber {
+	found := make(chan bacnet.NetworkNumber, len(dnets))
+	e.probeMu.Lock()
+	for _, dnet := range dnets {
+		e.probes[dnet] = append(e.probes[dnet], found)
+	}
+	e.probeMu.Unlock()
+	defer func() {
+		e.probeMu.Lock()
+		defer e.probeMu.Unlock()
+		for _, dnet := range dnets {
+			e.probes[dnet] = slices.DeleteFunc(e.probes[dnet], func(c chan<- bacnet.NetworkNumber) bool { return c == found })
+			if len(e.probes[dnet]) == 0 {
+				delete(e.probes, dnet)
+			}
+		}
+	}()
+
+	inUse := make(map[bacnet.NetworkNumber]bool)
+	for _, dnet := range dnets {
+		if _, ok := e.lookupRoute(dnet); ok {
+			inUse[dnet] = true
+			continue
+		}
+		query := NewWhoIsRouterToNetworkNPDU(dnet)
+		for _, p := range e.portsSnapshot() {
+			if p.Dnet == dnet {
+				continue
+			}
+			if err := p.Broadcast(query); err != nil {
+				logger.Error("Who-Is-Router-To-Network ", dnet, " on port ", p.ID, " failed: ", err)
+			}
+		}
+	}
+	timeout := time.After(wait)
+	for len(inUse) < len(dnets) {
+		select {
+		case dnet := <-found:
+			inUse[dnet] = true
+		case <-timeout:
+			return slices.Sorted(maps.Keys(inUse))
+		}
+	}
+	return slices.Sorted(maps.Keys(inUse))
+}
+
+// probeAnswered tells the ProbeNetworks calls waiting for dnet that another
+// router announces it.
+func (e *RouterNetworkEntity) probeAnswered(dnet bacnet.NetworkNumber) {
+	e.probeMu.Lock()
+	defer e.probeMu.Unlock()
+	for _, c := range e.probes[dnet] {
+		select {
+		case c <- dnet:
+		default: // already told, the buffer holds one per network
+		}
+	}
+}
+
+// handleInitializeRoutingTable answers Initialize-Routing-Table (ASHRAE 135,
+// 6.4.7). With no entries it is a query, answered with the whole routing
+// table. Otherwise, each entry with a port ID of 0 removes the route to its
+// network, and each other one makes the network reachable through that port;
+// the routes to directly connected networks cannot be changed.
 func (e *RouterNetworkEntity) handleInitializeRoutingTable(source *Port, sadr bacnet.MAC, npdu *NPDU) error {
 	data := bytes.NewBuffer(npdu.data)
 	numberOfPorts, err := data.ReadByte()
 	if err != nil {
 		return fmt.Errorf("could not read number of ports in Initialize-Routing-Table: %w", err)
 	}
+	ack := NewNPDU().SetNetworkMessageType(InitializeRoutingTableAck)
 	if numberOfPorts == 0 {
-		// send Ack with full routing table
-		ackNpdu := NewNPDU().SetNetworkMessageType(InitializeRoutingTableAck)
-		ackNpdu.data = e.prepareInitializeRoutingTableContent()
-		return source.ToDataLink(ackNpdu, sadr.GetBytes())
+		ack.data = e.routingTableContent()
+		return e.reply(source, sadr, npdu, ack)
 	}
-	for i := 0; i < int(numberOfPorts); i++ {
-		var dnet bacnet.NetworkNumber
-		err := binary.Read(data, binary.BigEndian, &dnet)
-		if err != nil {
-			return fmt.Errorf("malformed Initialize-Routing-Table payload: %w", err)
+	type update struct {
+		dnet     bacnet.NetworkNumber
+		portID   uint8
+		portInfo []byte
+	}
+	updates := make([]update, 0, numberOfPorts)
+	for i := range int(numberOfPorts) {
+		var u update
+		if err := binary.Read(data, binary.BigEndian, &u.dnet); err != nil {
+			return fmt.Errorf("malformed Initialize-Routing-Table entry %d: %w", i, err)
 		}
 		portID, err := data.ReadByte()
 		if err != nil {
-			return fmt.Errorf("malformed Initialize-Routing-Table payload: %w", err)
+			return fmt.Errorf("malformed Initialize-Routing-Table entry %d: %w", i, err)
 		}
-		portInfoLen, err := data.ReadByte()
+		u.portID = portID
+		infoLen, err := data.ReadByte()
 		if err != nil {
-			return fmt.Errorf("malformed Initialize-Routing-Table payload: %w", err)
+			return fmt.Errorf("malformed Initialize-Routing-Table entry %d: %w", i, err)
 		}
-		var portInfo []byte
-		if portInfoLen != 0 {
-			portInfo = make([]byte, portInfoLen)
-			n, err := data.Read(portInfo)
-			if err != nil {
-				return fmt.Errorf("malformed Initialize-Routing-Table payload: %w", err)
-			}
-			if n < int(portInfoLen) {
-				return fmt.Errorf("short read of portInfo for entry %d in Initialize-Routing-Table payload", i)
-			}
+		u.portInfo = data.Next(int(infoLen))
+		if len(u.portInfo) < int(infoLen) {
+			return fmt.Errorf("malformed Initialize-Routing-Table entry %d: short port info", i)
 		}
-		if portID == 0 {
-			e.deleteRoute(dnet)
-		} else {
-			newPort := e.getPort(int(portID))
-			if newPort == nil {
-				// TODO: log something
-				continue
-			}
-			newPort.SetPortInfo(portInfo)
-			e.updateRoutingTable(dnet, nil, newPort)
-		}
+		updates = append(updates, u)
 	}
-	ackNpdu := NewNPDU().SetNetworkMessageType(InitializeRoutingTableAck)
-	return source.ToDataLink(ackNpdu, sadr.GetBytes())
+	for _, u := range updates {
+		if e.isDirect(u.dnet) {
+			logger.Error("Initialize-Routing-Table: network ", u.dnet, " is directly connected, entry ignored")
+			continue
+		}
+		if u.portID == 0 {
+			e.deleteRoute(u.dnet)
+			continue
+		}
+		p := e.getPort(int(u.portID))
+		if p == nil {
+			logger.Error("Initialize-Routing-Table: no port ", u.portID, " for network ", u.dnet, ", entry ignored")
+			continue
+		}
+		p.SetPortInfo(bytes.Clone(u.portInfo))
+		e.updateRoutingTable(u.dnet, nil, p)
+	}
+	return e.reply(source, sadr, npdu, ack)
 }
 
-func (e *RouterNetworkEntity) prepareInitializeRoutingTableContent() []byte {
-	result := &bytes.Buffer{}
+// reply sends msg to the originator of npdu, received from sadr on source:
+// through sadr, with DNET/DADR if the originator is behind another router.
+func (e *RouterNetworkEntity) reply(source *Port, sadr bacnet.MAC, npdu *NPDU, msg *NPDU) error {
+	if npdu.IsSourcePresent() && npdu.Source.Network != source.Dnet {
+		msg.SetDest(npdu.Source)
+	}
+	return source.ToDataLink(msg, sadr.GetBytes())
+}
+
+func (e *RouterNetworkEntity) isDirect(dnet bacnet.NetworkNumber) bool {
+	return slices.ContainsFunc(e.portsSnapshot(), func(p *Port) bool { return p.Dnet == dnet })
+}
+
+// routingTableContent returns the routing table as the payload of
+// Initialize-Routing-Table-Ack: the directly connected networks, then the
+// learned routes, each in network number order, at most 255 entries.
+func (e *RouterNetworkEntity) routingTableContent() []byte {
+	type entry struct {
+		dnet bacnet.NetworkNumber
+		port *Port
+	}
+	var entries []entry
+	ports := e.portsSnapshot()
+	slices.SortFunc(ports, func(a, b *Port) int { return int(a.Dnet) - int(b.Dnet) })
+	for _, p := range ports {
+		entries = append(entries, entry{p.Dnet, p})
+	}
 	routes := e.routesSnapshot()
-	numberOfPorts := len(routes)
-	if numberOfPorts == 0 {
-		return nil
+	for _, dnet := range slices.Sorted(maps.Keys(routes)) {
+		entries = append(entries, entry{dnet, routes[dnet].Port})
 	}
-	err := result.WriteByte(uint8(numberOfPorts)) //nolint:gosec
-	if err != nil {
-		// TODO log message
-		return nil
+	if len(entries) > 255 {
+		logger.Error("Initialize-Routing-Table-Ack: ", len(entries), " networks, only 255 listed")
+		entries = entries[:255]
 	}
-	for dnet, entry := range routes {
-		err = binary.Write(result, binary.BigEndian, dnet)
-		if err != nil {
-			// TODO log message
-			return nil
+	result := []byte{byte(len(entries))} //nolint:gosec // at most 255
+	for _, en := range entries {
+		info := en.port.PortInfo()
+		if len(info) > 255 {
+			info = info[:255]
 		}
-		err = result.WriteByte(uint8(entry.Port.ID)) //nolint:gosec
-		if err != nil {
-			// TODO log message
-			return nil
-		}
-		portInfo := entry.Port.PortInfo()
-		err = result.WriteByte(uint8(len(portInfo))) //nolint:gosec
-		if err != nil {
-			// TODO log message
-			return nil
-		}
-		_, err = result.Write(portInfo)
-		if err != nil {
-			// TODO log message
-			return nil
-		}
+		result = binary.BigEndian.AppendUint16(result, uint16(en.dnet))
+		result = append(result, byte(en.port.ID), byte(len(info))) //nolint:gosec // port IDs are 1..255
+		result = append(result, info...)
 	}
-	return result.Bytes()
+	return result
 }
 
 func (e *RouterNetworkEntity) getPort(id int) *Port {
