@@ -2,7 +2,9 @@ package servicelayer
 
 import (
 	"fmt"
+	"time"
 
+	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/internal/encoding"
 )
 
@@ -90,7 +92,7 @@ func (p *byPosition) Unmarshal(buf []byte) ([]byte, error) {
 	if err != nil {
 		return remaining, err
 	}
-	return remaining, nil
+	return remaining, checkCount(p.count)
 }
 
 type bySequenceNumber struct {
@@ -107,7 +109,7 @@ func (p *bySequenceNumber) Unmarshal(buf []byte) ([]byte, error) {
 	if err != nil {
 		return remaining, err
 	}
-	return remaining, nil
+	return remaining, checkCount(p.count)
 }
 
 type byTime struct {
@@ -120,11 +122,23 @@ func (t *byTime) Unmarshal(buf []byte) ([]byte, error) {
 	if err != nil {
 		return remaining, err
 	}
+	if _, ok := t.referenceTime.Time(time.Local); !ok {
+		return remaining, rejectf(bacnet.RejectReasonParameterOutOfRange, "reference time is not a single instant")
+	}
 	remaining, err = t.count.Unmarshal(remaining)
 	if err != nil {
 		return remaining, err
 	}
-	return remaining, nil
+	return remaining, checkCount(t.count)
+}
+
+// checkCount rejects a count of zero: the absolute value of count is the
+// number of items to read (ASHRAE 135, 15.8.1.1.4).
+func checkCount(count encoding.Integer16) error {
+	if count.Value() == 0 {
+		return rejectf(bacnet.RejectReasonParameterOutOfRange, "count of zero")
+	}
+	return nil
 }
 
 type ReadRangeRequest struct {
@@ -219,13 +233,13 @@ func (r *ReadRangeRequest) Unmarshal(buf []byte) ([]byte, error) {
 		}
 	}
 	if !objIDFound {
-		return remaining, fmt.Errorf("missing objectIdentifier")
+		return remaining, missingParameter("object-identifier")
 	}
 	if !propIDFound {
-		return remaining, fmt.Errorf("missing propertyIdentifier")
+		return remaining, missingParameter("property-identifier")
 	}
 	if rangeEltCount > 1 {
-		return remaining, fmt.Errorf("more than one element present for the range field")
+		return remaining, rejectf(bacnet.RejectReasonInvalidTag, "more than one choice of range")
 	}
 	return remaining, nil
 }

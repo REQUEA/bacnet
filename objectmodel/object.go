@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"time"
 
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/internal/encoding"
@@ -297,20 +298,23 @@ func (p *BACnetArrayProperty[T]) SetAt(_ uint, value encoding.Marshalable) error
 
 // --- Range property ---
 
-// RangeReadResult holds the result of a ReadRange operation.
+// RangeReadResult holds the result of a ReadRange operation (ASHRAE 135,
+// 15.8.1.3.1). FirstItem and LastItem tell whether the items include the
+// first and the last item of the list; both are false when no item is
+// returned. MoreItems tells that items matching the request were left out.
 type RangeReadResult struct {
 	Items               [][]byte // each item as application-tagged bytes
 	FirstItem           bool
 	LastItem            bool
 	MoreItems           bool
-	FirstSequenceNumber *uint32 // non-nil for BySequenceNumber/ByTime reads
+	FirstSequenceNumber *uint32 // sequence number of the first item, for BySequenceNumber/ByTime reads
 }
 
 // RangeProperty is implemented by properties that support ReadRange.
 type RangeProperty interface {
 	ReadByPosition(referenceIndex uint32, count int32) (*RangeReadResult, error)
 	ReadBySequenceNumber(seqNum uint32, count int32) (*RangeReadResult, error)
-	ReadByTime(refTime encoding.BACnetDateTime, count int32) (*RangeReadResult, error)
+	ReadByTime(refTime time.Time, count int32) (*RangeReadResult, error)
 }
 
 // --- List property (DeviceAddressBinding only; marshal not supported) ---

@@ -59,12 +59,7 @@ func (sh *ServiceHandler) GetDevice(
 ) *objectmodel.Device {
 	service, ok := sh.confirmedServices[serviceChoice]
 	if !ok {
-		// Fall back to first registered device for built-in confirmed services.
-		devices := sh.db.GetDevices()
-		if len(devices) > 0 {
-			return devices[0]
-		}
-		return nil
+		return sh.Device() // the request is rejected
 	}
 	return service.GetDevice(request)
 }
@@ -129,14 +124,10 @@ func (sh *ServiceHandler) HandleConfServIndication(
 		return
 	}
 	logger.Trace("unhandled confirmed service: ", serviceChoice)
-	if sendErr := sh.applicationEntity.SendErrorResponse(
-		indication.InvokeID,
-		indication.Source,
-		serviceChoice,
-		bacnet.ServicesError,
-		bacnet.ServiceRequestDenied,
+	if sendErr := sh.applicationEntity.SendRejectResponse(
+		indication.InvokeID, indication.Source, bacnet.RejectReasonUnrecognizedService,
 	); sendErr != nil {
-		logger.Error("could not send error response: ", sendErr)
+		logger.Error("could not send reject: ", sendErr)
 	}
 }
 
@@ -194,17 +185,18 @@ func (sh *ServiceHandler) HandleAbortIndication(
 }
 
 // findDeviceForRequest decodes the first BACnetObjectIdentifier in the request bytes
-// and returns the local device that owns the named object.
-// Returns nil if the bytes cannot be decoded or the object is not found.
+// and returns the local device that owns the named object. If the bytes cannot
+// be decoded or the object is not found, it returns the first device: the
+// service then rejects the request or reports the unknown object.
 func (sh *ServiceHandler) findDeviceForRequest(request []byte) *objectmodel.Device {
 	var oid encoding.BACnetObjectIdentifier
 	if _, err := oid.Unmarshal(request); err != nil {
-		return nil
+		return sh.Device()
 	}
 	if obj := sh.db.GetObject(bacnet.ObjectType(oid.ObjType()), oid.Instance()); obj != nil {
 		return obj.GetOwner()
 	}
-	return nil
+	return sh.Device()
 }
 
 // propertySource is satisfied by DeviceObject and any Object (AnalogInput, etc.).

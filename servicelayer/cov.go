@@ -174,9 +174,16 @@ func (r *SubscribeCOVRequest) IsCancel() bool {
 
 func (r *SubscribeCOVRequest) Unmarshal(buf []byte) ([]byte, error) {
 	remaining := buf
+	seq := sequence{names: []string{"subscriber-process-identifier", "monitored-object-identifier"}}
 	for len(remaining) > 0 {
 		tag, err := encoding.ReadTag(remaining)
 		if err != nil {
+			return remaining, err
+		}
+		if tag > 3 || isOpeningTag(remaining, tag) || isClosingTag(remaining, tag) {
+			break // the rest of SubscribeCOVProperty
+		}
+		if err := seq.check(tag); err != nil {
 			return remaining, err
 		}
 		switch tag {
@@ -191,9 +198,6 @@ func (r *SubscribeCOVRequest) Unmarshal(buf []byte) ([]byte, error) {
 				return remaining, fmt.Errorf("SubscribeCOV: reading monitored-object-id: %w", err)
 			}
 		case 2:
-			if isOpeningTag(remaining, 2) || isClosingTag(remaining, 2) {
-				return remaining, nil // belongs to an outer structure
-			}
 			var confirmed encoding.Boolean
 			remaining, err = confirmed.Unmarshal(remaining)
 			if err != nil {
@@ -207,12 +211,9 @@ func (r *SubscribeCOVRequest) Unmarshal(buf []byte) ([]byte, error) {
 				return remaining, fmt.Errorf("SubscribeCOV: reading lifetime: %w", err)
 			}
 			r.lifetime.Set(&lt)
-		default:
-			// Unknown tag — stop; let the caller handle the rest.
-			return remaining, nil
 		}
 	}
-	return remaining, nil
+	return remaining, seq.require(0, 1)
 }
 
 func (r *SubscribeCOVRequest) Marshal() ([]byte, error) {
@@ -265,9 +266,18 @@ func (r *SubscribeCOVPropertyRequest) Unmarshal(buf []byte) ([]byte, error) {
 		return remaining, err
 	}
 	// [4] monitored-property-reference (opening tag 4 ... closing tag 4)
-	if len(remaining) > 0 && isOpeningTag(remaining, 4) {
+	if len(remaining) == 0 {
+		return remaining, missingParameter("monitored-property-identifier")
+	}
+	if !isOpeningTag(remaining, 4) {
+		return remaining, rejectf(bacnet.RejectReasonInvalidTag, "expected monitored-property-identifier")
+	}
+	{
 		remaining = skipTag(remaining) // skip opening tag [4]
 		// [0] property-identifier
+		if tag, err := encoding.ReadTag(remaining); err != nil || tag != 0 || isOpeningTag(remaining, 0) {
+			return remaining, fmt.Errorf("SubscribeCOVProperty: expected property-identifier")
+		}
 		remaining, err = r.monitoredPropertyReference.propertyIdentifier.Unmarshal(remaining)
 		if err != nil {
 			return remaining, fmt.Errorf("SubscribeCOVProperty: reading property-id: %w", err)
@@ -287,9 +297,10 @@ func (r *SubscribeCOVPropertyRequest) Unmarshal(buf []byte) ([]byte, error) {
 			}
 		}
 		// closing tag [4]
-		if len(remaining) > 0 && isClosingTag(remaining, 4) {
-			remaining = skipTag(remaining)
+		if len(remaining) == 0 || !isClosingTag(remaining, 4) {
+			return remaining, fmt.Errorf("SubscribeCOVProperty: expected the end of monitored-property-identifier")
 		}
+		remaining = skipTag(remaining)
 	}
 	// [5] cov-increment (optional Real)
 	if len(remaining) > 0 {
@@ -459,7 +470,18 @@ func (v *COVPropertyValue) Value() []byte {
 
 func (r *COVNotificationRequest) Unmarshal(buf []byte) ([]byte, error) {
 	remaining := buf
+	seq := sequence{names: []string{
+		"subscriber-process-identifier", "initiating-device-identifier",
+		"monitored-object-identifier", "time-remaining", "list-of-values",
+	}}
 	for len(remaining) > 0 {
+		tag, err := encoding.ReadTag(remaining)
+		if err != nil {
+			return remaining, err
+		}
+		if err := seq.check(tag); err != nil {
+			return remaining, err
+		}
 		if isOpeningTag(remaining, 4) {
 			remaining = skipTag(remaining) // skip opening tag [4]
 			for len(remaining) > 0 && !isClosingTag(remaining, 4) {
@@ -471,14 +493,11 @@ func (r *COVNotificationRequest) Unmarshal(buf []byte) ([]byte, error) {
 				}
 				r.listOfValues = append(r.listOfValues, v)
 			}
-			if len(remaining) > 0 && isClosingTag(remaining, 4) {
-				remaining = skipTag(remaining) // skip closing tag [4]
+			if len(remaining) == 0 {
+				return remaining, fmt.Errorf("COVNotification: list-of-values not closed")
 			}
+			remaining = skipTag(remaining) // skip closing tag [4]
 			break
-		}
-		tag, err := encoding.ReadTag(remaining)
-		if err != nil {
-			return remaining, err
 		}
 		switch tag {
 		case 0:
@@ -502,10 +521,10 @@ func (r *COVNotificationRequest) Unmarshal(buf []byte) ([]byte, error) {
 				return remaining, fmt.Errorf("COVNotification: reading time-remaining: %w", err)
 			}
 		default:
-			return remaining, fmt.Errorf("COVNotification: unexpected tag %d", tag)
+			return remaining, rejectf(bacnet.RejectReasonTooManyArguments, "COVNotification: unexpected tag %d", tag)
 		}
 	}
-	return remaining, nil
+	return remaining, seq.require(0, 1, 2, 3, 4)
 }
 
 func (r *COVNotificationRequest) Marshal() ([]byte, error) {
@@ -552,14 +571,14 @@ func (r *COVNotificationRequest) Marshal() ([]byte, error) {
 func findDeviceForCOVRequest(sh *ServiceHandler, request []byte) *objectmodel.Device {
 	var req SubscribeCOVRequest
 	if _, err := req.Unmarshal(request); err != nil {
-		return nil
+		return sh.Device()
 	}
 	objType := req.monitoredObjectIdentifier.ObjType()
 	instance := req.monitoredObjectIdentifier.Instance()
 	if obj := sh.db.GetObject(bacnet.ObjectType(objType), instance); obj != nil {
 		return obj.GetOwner()
 	}
-	return nil
+	return sh.Device()
 }
 
 // SubscribeCOVService handles SubscribeCOV confirmed service requests.
@@ -574,15 +593,7 @@ func (s *SubscribeCOVService) GetDevice(request []byte) *objectmodel.Device {
 func (s *SubscribeCOVService) HandleConfServIndication(indication *applicationlayer.APDUIndication) {
 	sh := s.serviceHandler
 	var req SubscribeCOVRequest
-	if _, err := req.Unmarshal(indication.Data); err != nil {
-		logger.Error("could not unmarshal SubscribeCOV: ", err)
-		if sendErr := sh.applicationEntity.SendErrorResponse(
-			indication.InvokeID, indication.Source,
-			bacnet.ConfirmedServiceChoiceSubscribeCov,
-			bacnet.ServicesError, bacnet.ServiceRequestDenied,
-		); sendErr != nil {
-			logger.Error("could not send error response: ", sendErr)
-		}
+	if !sh.decodeRequest(indication, bacnet.ConfirmedServiceChoiceSubscribeCov, &req) {
 		return
 	}
 	objType := req.monitoredObjectIdentifier.ObjType()
@@ -661,15 +672,7 @@ func (s *SubscribeCOVPropertyService) GetDevice(request []byte) *objectmodel.Dev
 func (s *SubscribeCOVPropertyService) HandleConfServIndication(indication *applicationlayer.APDUIndication) {
 	sh := s.serviceHandler
 	var req SubscribeCOVPropertyRequest
-	if _, err := req.Unmarshal(indication.Data); err != nil {
-		logger.Error("could not unmarshal SubscribeCOVProperty: ", err)
-		if sendErr := sh.applicationEntity.SendErrorResponse(
-			indication.InvokeID, indication.Source,
-			bacnet.ConfirmedServiceChoiceSubscribeCovProperty,
-			bacnet.ServicesError, bacnet.ServiceRequestDenied,
-		); sendErr != nil {
-			logger.Error("could not send error response: ", sendErr)
-		}
+	if !sh.decodeRequest(indication, bacnet.ConfirmedServiceChoiceSubscribeCovProperty, &req) {
 		return
 	}
 	objType := req.monitoredObjectIdentifier.ObjType()
@@ -776,15 +779,7 @@ func (s *ConfirmedCOVNotificationService) HandleConfServConfirm(
 func (s *ConfirmedCOVNotificationService) HandleConfServIndication(indication *applicationlayer.APDUIndication) {
 	sh := s.serviceHandler
 	var notif COVNotificationRequest
-	if _, err := notif.Unmarshal(indication.Data); err != nil {
-		logger.Error("could not unmarshal ConfirmedCOVNotification: ", err)
-		if sendErr := sh.applicationEntity.SendErrorResponse(
-			indication.InvokeID, indication.Source,
-			bacnet.ConfirmedServiceChoiceConfirmedCovNotification,
-			bacnet.ServicesError, bacnet.ServiceRequestDenied,
-		); sendErr != nil {
-			logger.Error("could not send error response: ", sendErr)
-		}
+	if !sh.decodeRequest(indication, bacnet.ConfirmedServiceChoiceConfirmedCovNotification, &notif) {
 		return
 	}
 	sh.covMu.Lock()

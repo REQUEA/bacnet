@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/applicationlayer"
@@ -164,18 +165,10 @@ func (s *ReadRangeService) GetDevice(request []byte) *objectmodel.Device {
 
 func (s *ReadRangeService) HandleConfServIndication(indication *applicationlayer.APDUIndication) {
 	var req ReadRangeRequest
-	_, err := req.Unmarshal(indication.Data)
-	if err != nil {
-		logger.Error("could not unmarshal ReadRange request: ", err)
-		if sendErr := s.serviceHandler.applicationEntity.SendErrorResponse(
-			indication.InvokeID, indication.Source,
-			bacnet.ConfirmedServiceChoiceReadRange,
-			bacnet.ServicesError, bacnet.ServiceRequestDenied,
-		); sendErr != nil {
-			logger.Error("could not send error response: ", sendErr)
-		}
+	if !s.serviceHandler.decodeRequest(indication, bacnet.ConfirmedServiceChoiceReadRange, &req) {
 		return
 	}
+	var err error
 
 	src, _ := s.serviceHandler.resolveObject(req.objectIdentifier.ObjType(), req.objectIdentifier.Instance())
 	if src == nil {
@@ -202,15 +195,22 @@ func (s *ReadRangeService) HandleConfServIndication(indication *applicationlayer
 		return
 	}
 
-	rangeProp, ok := prop.(objectmodel.RangeProperty)
-	if !ok {
-		if sendErr := s.serviceHandler.applicationEntity.SendErrorResponse(
+	sendErr := func(class bacnet.ErrorClass, code bacnet.ErrorCode) {
+		if err := s.serviceHandler.applicationEntity.SendErrorResponse(
 			indication.InvokeID, indication.Source,
 			bacnet.ConfirmedServiceChoiceReadRange,
-			bacnet.PropertyError, bacnet.ReadAccessDenied,
-		); sendErr != nil {
-			logger.Error("could not send error response: ", sendErr)
+			class, code,
+		); err != nil {
+			logger.Error("could not send error response: ", err)
 		}
+	}
+	rangeProp, ok := prop.(objectmodel.RangeProperty)
+	if !ok {
+		sendErr(bacnet.ServicesError, bacnet.PropertyIsNotAList)
+		return
+	}
+	if req.propertyArrayIndex.Present() {
+		sendErr(bacnet.PropertyError, bacnet.PropertyIsNotAnArray)
 		return
 	}
 
@@ -223,20 +223,15 @@ func (s *ReadRangeService) HandleConfServIndication(indication *applicationlayer
 		result, err = rangeProp.ReadBySequenceNumber(uint32(p.referenceSequenceNumber.Value()), int32(p.count.Value())) //nolint:gosec
 	} else if req.rangeByTime.Present() {
 		p := req.rangeByTime.Get()
-		result, err = rangeProp.ReadByTime(p.referenceTime, int32(p.count.Value()))
+		ref, _ := p.referenceTime.Time(time.Local) // checked when decoded
+		result, err = rangeProp.ReadByTime(ref, int32(p.count.Value()))
 	} else {
 		result, err = rangeProp.ReadByPosition(1, math.MaxInt32)
 	}
 
 	if err != nil {
 		logger.Error("ReadRange operation failed: ", err)
-		if sendErr := s.serviceHandler.applicationEntity.SendErrorResponse(
-			indication.InvokeID, indication.Source,
-			bacnet.ConfirmedServiceChoiceReadRange,
-			bacnet.PropertyError, bacnet.ReadAccessDenied,
-		); sendErr != nil {
-			logger.Error("could not send error response: ", sendErr)
-		}
+		sendErr(objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.ReadAccessDenied))
 		return
 	}
 
@@ -303,8 +298,11 @@ type ReadRangeBySequenceNumber struct {
 	Count           int32
 }
 
+// ReadRangeByTime reads the records newer than ReferenceTime if Count is
+// positive, older than it if Count is negative. The time is sent in its
+// location, which should be the server's local time (ASHRAE 135, 15.8.1.1.4.3).
 type ReadRangeByTime struct {
-	ReferenceTime encoding.BACnetDateTime
+	ReferenceTime time.Time
 	Count         int32
 }
 
@@ -345,7 +343,7 @@ func (sh *ServiceHandler) ReadRange(
 		req.rangeBySequenceNumber.Set(&p)
 	} else if spec.ByTime != nil {
 		var p byTime
-		p.referenceTime = spec.ByTime.ReferenceTime
+		p.referenceTime = encoding.NewBACnetDateTime(spec.ByTime.ReferenceTime)
 		count := spec.ByTime.Count
 		if count > math.MaxInt16 {
 			count = math.MaxInt16

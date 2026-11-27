@@ -30,10 +30,7 @@ func (s *WritePropertyService) HandleConfServIndication(indication *applicationl
 		}
 	}
 
-	_, err := req.Unmarshal(indication.Data)
-	if err != nil {
-		logger.Error("could not unmarshal WriteProperty request: ", err)
-		sendErr(bacnet.ServicesError, bacnet.ServiceRequestDenied)
+	if !s.serviceHandler.decodeRequest(indication, bacnet.ConfirmedServiceChoiceWriteProperty, &req) {
 		return
 	}
 	src, _ := s.serviceHandler.resolveObject(req.objectIdentifier.ObjType(), req.objectIdentifier.Instance())
@@ -77,10 +74,14 @@ type WritePropertyRequest struct {
 
 func (r *WritePropertyRequest) Unmarshal(buf []byte) ([]byte, error) {
 	remaining := buf
+	seq := sequence{names: []string{"object-identifier", "property-identifier", "", "property-value"}}
 	for len(remaining) > 0 {
 		tag, err := encoding.ReadTag(remaining)
 		if err != nil {
 			return remaining, fmt.Errorf("failed to read tag: %w", err)
+		}
+		if err := seq.check(tag); err != nil {
+			return remaining, err
 		}
 		switch tag {
 		case 0:
@@ -113,10 +114,10 @@ func (r *WritePropertyRequest) Unmarshal(buf []byte) ([]byte, error) {
 			}
 			r.priority.Set(&prio)
 		default:
-			return remaining, fmt.Errorf("unexpected tag %v", tag)
+			return remaining, rejectf(bacnet.RejectReasonTooManyArguments, "unexpected tag %d", tag)
 		}
 	}
-	return remaining, nil
+	return remaining, seq.require(0, 1, 3)
 }
 
 func (r *WritePropertyRequest) Marshal() ([]byte, error) {

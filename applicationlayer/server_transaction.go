@@ -123,7 +123,7 @@ func (t *ServerTransaction) OnRequestTimerFired() {
 	abortPdu := AbortHeader{
 		SentByServer: true,
 		InvokeID:     uint8(t.ID.InvokeID), //nolint:gosec
-		AbortReason:  uint8(bacnet.AbortApplicationExceededReplyTime),
+		AbortReason:  uint8(bacnet.AbortReasonApplicationExceededReplyTime),
 	}
 	abortBytes, err := abortPdu.Marshal()
 	if err != nil {
@@ -138,7 +138,7 @@ func (t *ServerTransaction) OnRequestTimerFired() {
 		ExpectedReply: false,
 		InvokeID:      t.ID.InvokeID,
 	}
-	t.serviceLayer.HandleAbortIndication(&indication, 0, uint8(bacnet.AbortApplicationExceededReplyTime))
+	t.serviceLayer.HandleAbortIndication(&indication, 0, uint8(bacnet.AbortReasonApplicationExceededReplyTime))
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -222,7 +222,7 @@ func (s *ServerTransactionIdleState) HandleConfirmedServiceRequestPdu(
 			abortHeader := AbortHeader{
 				SentByServer: true,
 				InvokeID:     uint8(header.InvokeID), //nolint:gosec
-				AbortReason:  uint8(bacnet.AbortWindowSizeOutOfRange),
+				AbortReason:  uint8(bacnet.AbortReasonWindowSizeOutOfRange),
 			}
 			abortBytes, err := abortHeader.Marshal()
 			if err != nil {
@@ -244,7 +244,7 @@ func (s *ServerTransactionIdleState) HandleConfirmedServiceRequestPdu(
 		abortHeader := AbortHeader{
 			SentByServer: true,
 			InvokeID:     uint8(header.InvokeID), //nolint:gosec
-			AbortReason:  uint8(bacnet.AbortOther),
+			AbortReason:  uint8(bacnet.AbortReasonOther),
 		}
 		abortBytes, err := abortHeader.Marshal()
 		if err != nil {
@@ -288,7 +288,7 @@ func (s *ServerTransactionSegmentedRequestState) HandleConfirmedServiceRequestPd
 		abortPdu := &AbortHeader{
 			SentByServer: true,
 			InvokeID:     uint8(tr.ID.InvokeID), //nolint:gosec
-			AbortReason:  uint8(bacnet.AbortInvalidApduInThisState),
+			AbortReason:  uint8(bacnet.AbortReasonInvalidApduInThisState),
 		}
 		abortBytes, err := abortPdu.Marshal()
 		if err != nil {
@@ -448,7 +448,7 @@ func (s *ServerTransactionSegmentedRequestState) HandleConfirmedServiceRequestPd
 		header := &AbortHeader{
 			SentByServer: true,
 			InvokeID:     uint8(tr.ID.InvokeID), //nolint:gosec
-			AbortReason:  uint8(bacnet.AbortInvalidApduInThisState),
+			AbortReason:  uint8(bacnet.AbortReasonInvalidApduInThisState),
 		}
 		headerBytes, err := header.Marshal()
 		if err != nil {
@@ -615,7 +615,7 @@ func (s *ServerTransactionSegmentedResponseState) HandleConfirmedServiceRequestP
 	abortPdu := &AbortHeader{
 		SentByServer: true,
 		InvokeID:     uint8(tr.ID.InvokeID), //nolint:gosec
-		AbortReason:  uint8(bacnet.AbortInvalidApduInThisState),
+		AbortReason:  uint8(bacnet.AbortReasonInvalidApduInThisState),
 	}
 	abortBytes, err := abortPdu.Marshal()
 	if err != nil {

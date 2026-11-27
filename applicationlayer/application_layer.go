@@ -798,14 +798,8 @@ func (ae *ApplicationEntity) SendErrorPayload(
 	serviceChoice bacnet.BACnetConfirmedServiceChoice,
 	payload []byte,
 ) error {
-	transactionID := NewTransactionID(source, invokeID)
-	tr := ae.getServerTransaction(&transactionID)
-	if tr != nil {
-		if !tr.claimReply() {
-			return fmt.Errorf("SendErrorResponse invokeID=%d source=%s: %w", invokeID, source, ErrReplyTimedOut)
-		}
-		tr.RequestTimer.Stop()
-		ae.removeServerTransaction(&transactionID)
+	if err := ae.endServerTransaction(invokeID, source); err != nil {
+		return fmt.Errorf("SendErrorResponse: %w", err)
 	}
 	// Error PDU: type|flags, invoke-id, service-choice, then the error.
 	pdu := slices.Concat(
@@ -817,6 +811,37 @@ func (ae *ApplicationEntity) SendErrorPayload(
 		payload,
 	)
 	return ae.networkEntity.NUnitDataRequest(source, false, networklayer.NormalPriority, pdu)
+}
+
+// SendRejectResponse rejects a confirmed-service request that is malformed
+// or names a service this device does not execute (ASHRAE 135, 18.8).
+func (ae *ApplicationEntity) SendRejectResponse(
+	invokeID uint,
+	source *bacnet.BACnetAddress,
+	reason bacnet.RejectReason,
+) error {
+	logger.Tracef("send reject invokeID=%d to %s reason=%v", invokeID, source, reason)
+	if err := ae.endServerTransaction(invokeID, source); err != nil {
+		return fmt.Errorf("SendRejectResponse: %w", err)
+	}
+	pdu, _ := (&RejectHeader{InvokeID: uint8(invokeID), RejectReason: uint8(reason)}).Marshal() //nolint:gosec // invoke IDs are one octet
+	return ae.networkEntity.NUnitDataRequest(source, false, networklayer.NormalPriority, pdu)
+}
+
+// endServerTransaction claims the reply of the server transaction for
+// invokeID, if there is one, and removes it.
+func (ae *ApplicationEntity) endServerTransaction(invokeID uint, source *bacnet.BACnetAddress) error {
+	transactionID := NewTransactionID(source, invokeID)
+	tr := ae.getServerTransaction(&transactionID)
+	if tr == nil {
+		return nil
+	}
+	if !tr.claimReply() {
+		return fmt.Errorf("invokeID=%d source=%s: %w", invokeID, source, ErrReplyTimedOut)
+	}
+	tr.RequestTimer.Stop()
+	ae.removeServerTransaction(&transactionID)
+	return nil
 }
 
 // SendUnconfirmedService sends a generic unconfirmed service request PDU.

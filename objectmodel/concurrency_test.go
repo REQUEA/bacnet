@@ -102,3 +102,38 @@ func TestDatabaseConcurrentAddObject(t *testing.T) {
 		t.Errorf("Object_List has %d entries, want %d", n, writers*perWriter+1)
 	}
 }
+
+// The application appends to a log while ReadRange requests read it. Run
+// with -race.
+func TestRangeListConcurrentAppend(t *testing.T) {
+	log := NewRangeListObject(uint16(bacnet.Trendlog), 1, "Log")
+	lp := log.GetProperty(bacnet.LogBuffer).(*RangeListProperty)
+	item := []byte{0x21, 0x01}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { // application
+		defer wg.Done()
+		for range 500 {
+			log.AppendItem(item)
+		}
+	}()
+	go func() { // ReadRange
+		defer wg.Done()
+		for range 500 {
+			r, err := lp.ReadByPosition(1, 10)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = append(r.Items, []byte{0}) // must not write into the list
+			_ = lp.GetValue()
+		}
+	}()
+	wg.Wait()
+
+	r, _ := lp.ReadByPosition(1, 1000)
+	if len(r.Items) != 500 {
+		t.Errorf("%d items, want 500", len(r.Items))
+	}
+}

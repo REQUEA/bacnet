@@ -159,6 +159,9 @@ func (r *WritePropertyMultipleRequest) Unmarshal(buf []byte) ([]byte, error) {
 
 		r.WriteAccessSpecs = append(r.WriteAccessSpecs, spec)
 	}
+	if len(r.WriteAccessSpecs) == 0 {
+		return remaining, missingParameter("list-of-write-access-specifications")
+	}
 	return remaining, nil
 }
 
@@ -173,20 +176,7 @@ func (s *WritePropertyMultipleService) GetDevice(request []byte) *objectmodel.De
 
 func (s *WritePropertyMultipleService) HandleConfServIndication(indication *applicationlayer.APDUIndication) {
 	var req WritePropertyMultipleRequest
-	sendErr := func(class bacnet.ErrorClass, code bacnet.ErrorCode) {
-		if err := s.serviceHandler.applicationEntity.SendErrorResponse(
-			indication.InvokeID, indication.Source,
-			bacnet.ConfirmedServiceChoiceWritePropertyMultiple,
-			class, code,
-		); err != nil {
-			logger.Error("could not send error response: ", err)
-		}
-	}
-
-	_, err := req.Unmarshal(indication.Data)
-	if err != nil {
-		logger.Error("could not unmarshal WritePropertyMultiple request: ", err)
-		sendErr(bacnet.ServicesError, bacnet.ServiceRequestDenied)
+	if !s.serviceHandler.decodeRequest(indication, bacnet.ConfirmedServiceChoiceWritePropertyMultiple, &req) {
 		return
 	}
 

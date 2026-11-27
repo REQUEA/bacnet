@@ -165,13 +165,7 @@ func (s *DeviceCommunicationControlService) HandleConfServIndication(indication 
 	sh := s.serviceHandler
 	const choice = bacnet.ConfirmedServiceChoiceDeviceCommunicationControl
 	var req DeviceCommunicationControlRequest
-	if _, err := req.Unmarshal(indication.Data); err != nil {
-		logger.Error("could not unmarshal DeviceCommunicationControl request: ", err)
-		sh.sendServiceError(indication, choice, err, bacnet.ServicesError, bacnet.ServiceRequestDenied)
-		return
-	}
-	if req.State > bacnet.CommunicationDisableInitiation {
-		sh.sendServiceError(indication, choice, nil, bacnet.ServicesError, bacnet.ParameterOutOfRange)
+	if !sh.decodeRequest(indication, choice, &req) {
 		return
 	}
 	if err := sh.checkPassword(req.password); err != nil {
@@ -205,10 +199,13 @@ func (r *DeviceCommunicationControlRequest) SetPassword(p string) {
 
 func (r *DeviceCommunicationControlRequest) Unmarshal(buf []byte) ([]byte, error) {
 	remaining := buf
-	haveState := false
+	seq := sequence{names: []string{"time-duration", "enable-disable", "password"}}
 	for len(remaining) > 0 {
 		tag, err := encoding.ReadTag(remaining)
 		if err != nil {
+			return remaining, err
+		}
+		if err := seq.check(tag); err != nil {
 			return remaining, err
 		}
 		switch tag {
@@ -224,7 +221,9 @@ func (r *DeviceCommunicationControlRequest) Unmarshal(buf []byte) ([]byte, error
 				return remaining, fmt.Errorf("enable-disable: %w", err)
 			}
 			r.State = bacnet.CommunicationState(e.Value())
-			haveState = true
+			if r.State > bacnet.CommunicationDisableInitiation {
+				return remaining, rejectf(bacnet.RejectReasonUndefinedEnumeration, "enable-disable %d", r.State)
+			}
 		case 2:
 			var p encoding.CharacterString
 			if remaining, err = p.Unmarshal(remaining); err != nil {
@@ -232,13 +231,10 @@ func (r *DeviceCommunicationControlRequest) Unmarshal(buf []byte) ([]byte, error
 			}
 			r.password.Set(&p)
 		default:
-			return remaining, fmt.Errorf("unexpected tag %d", tag)
+			return remaining, rejectf(bacnet.RejectReasonTooManyArguments, "unexpected tag %d", tag)
 		}
 	}
-	if !haveState {
-		return remaining, fmt.Errorf("missing enable-disable")
-	}
-	return remaining, nil
+	return remaining, seq.require(1)
 }
 
 func (r *DeviceCommunicationControlRequest) Marshal() ([]byte, error) {
@@ -290,13 +286,7 @@ func (s *ReinitializeDeviceService) HandleConfServIndication(indication *applica
 	sh := s.serviceHandler
 	const choice = bacnet.ConfirmedServiceChoiceReinitializeDevice
 	var req ReinitializeDeviceRequest
-	if _, err := req.Unmarshal(indication.Data); err != nil {
-		logger.Error("could not unmarshal ReinitializeDevice request: ", err)
-		sh.sendServiceError(indication, choice, err, bacnet.ServicesError, bacnet.ServiceRequestDenied)
-		return
-	}
-	if req.State > bacnet.ReinitializeActivateChanges {
-		sh.sendServiceError(indication, choice, nil, bacnet.ServicesError, bacnet.ParameterOutOfRange)
+	if !sh.decodeRequest(indication, choice, &req) {
 		return
 	}
 	if err := sh.checkPassword(req.password); err != nil {
@@ -340,10 +330,13 @@ func (r *ReinitializeDeviceRequest) SetPassword(p string) {
 
 func (r *ReinitializeDeviceRequest) Unmarshal(buf []byte) ([]byte, error) {
 	remaining := buf
-	haveState := false
+	seq := sequence{names: []string{"reinitialized-state-of-device", "password"}}
 	for len(remaining) > 0 {
 		tag, err := encoding.ReadTag(remaining)
 		if err != nil {
+			return remaining, err
+		}
+		if err := seq.check(tag); err != nil {
 			return remaining, err
 		}
 		switch tag {
@@ -353,7 +346,9 @@ func (r *ReinitializeDeviceRequest) Unmarshal(buf []byte) ([]byte, error) {
 				return remaining, fmt.Errorf("reinitialized-state-of-device: %w", err)
 			}
 			r.State = bacnet.ReinitializedState(e.Value())
-			haveState = true
+			if r.State > bacnet.ReinitializeActivateChanges {
+				return remaining, rejectf(bacnet.RejectReasonUndefinedEnumeration, "reinitialized-state-of-device %d", r.State)
+			}
 		case 1:
 			var p encoding.CharacterString
 			if remaining, err = p.Unmarshal(remaining); err != nil {
@@ -361,13 +356,10 @@ func (r *ReinitializeDeviceRequest) Unmarshal(buf []byte) ([]byte, error) {
 			}
 			r.password.Set(&p)
 		default:
-			return remaining, fmt.Errorf("unexpected tag %d", tag)
+			return remaining, rejectf(bacnet.RejectReasonTooManyArguments, "unexpected tag %d", tag)
 		}
 	}
-	if !haveState {
-		return remaining, fmt.Errorf("missing reinitialized-state-of-device")
-	}
-	return remaining, nil
+	return remaining, seq.require(0)
 }
 
 func (r *ReinitializeDeviceRequest) Marshal() ([]byte, error) {

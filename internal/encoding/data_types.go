@@ -2,11 +2,16 @@ package encoding
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
 	"slices"
+	"time"
 )
+
+// errEmptyBuffer is returned when a value is decoded from no data.
+var errEmptyBuffer = errors.New("empty buffer")
 
 // maxTagNumber is the largest BACnet tag number (255 is reserved).
 const maxTagNumber = 254
@@ -77,6 +82,9 @@ func (u *Unsigned8) SetValue(v uint8) {
 }
 
 func (u *Unsigned8) Unmarshal(buf []byte) ([]byte, error) {
+	if len(buf) == 0 {
+		return buf, errEmptyBuffer
+	}
 	tag := (buf[0] & tagNumberMask) >> tagNumberShift
 	data, remaining, err := parseVarLen(uint(tag), buf)
 	if err != nil {
@@ -113,6 +121,9 @@ func (u *UnsignedBase[T]) SetValue(v T) {
 }
 
 func (u *UnsignedBase[T]) Unmarshal(buf []byte) ([]byte, error) {
+	if len(buf) == 0 {
+		return buf, errEmptyBuffer
+	}
 	tag := (buf[0] & tagNumberMask) >> tagNumberShift
 	data, remaining, err := parseVarLen(uint(tag), buf)
 	if err != nil {
@@ -195,6 +206,9 @@ type Integer16 struct {
 }
 
 func (i *Integer16) Unmarshal(buf []byte) ([]byte, error) {
+	if len(buf) == 0 {
+		return buf, errEmptyBuffer
+	}
 	tag := (buf[0] & tagNumberMask) >> tagNumberShift
 	data, remaining, err := parseVarLen(uint(tag), buf)
 	if err != nil {
@@ -235,6 +249,9 @@ func (i *Integer) Value() int32     { return i.value }
 func (i *Integer) SetValue(v int32) { i.value = v }
 
 func (i *Integer) Unmarshal(buf []byte) ([]byte, error) {
+	if len(buf) == 0 {
+		return buf, errEmptyBuffer
+	}
 	tag := (buf[0] & tagNumberMask) >> tagNumberShift
 	data, remaining, err := parseVarLen(uint(tag), buf)
 	if err != nil {
@@ -454,6 +471,9 @@ type BACnetObjectIdentifier struct {
 }
 
 func (u *BACnetObjectIdentifier) Unmarshal(buf []byte) ([]byte, error) {
+	if len(buf) == 0 {
+		return buf, errEmptyBuffer
+	}
 	tag := (buf[0] & tagNumberMask) >> tagNumberShift
 	data, remaining, err := parseVarLen(uint(tag), buf)
 	if err != nil {
@@ -807,13 +827,16 @@ type Date struct {
 }
 
 func (d *Date) Unmarshal(buf []byte) ([]byte, error) {
+	if len(buf) == 0 {
+		return buf, errEmptyBuffer
+	}
 	tag := (buf[0] & tagNumberMask) >> tagNumberShift
 	data, remaining, err := parseVarLen(uint(tag), buf)
 	if err != nil {
 		return remaining, err
 	}
-	if len(data) > 4 {
-		return remaining, fmt.Errorf("date size above 4 bytes")
+	if len(data) != 4 {
+		return remaining, fmt.Errorf("date of %d octets, want 4", len(data))
 	}
 	d.value = 0
 	for _, v := range data {
@@ -834,13 +857,16 @@ type Time struct {
 }
 
 func (t *Time) Unmarshal(buf []byte) ([]byte, error) {
+	if len(buf) == 0 {
+		return buf, errEmptyBuffer
+	}
 	tag := (buf[0] & tagNumberMask) >> tagNumberShift
 	data, remaining, err := parseVarLen(uint(tag), buf)
 	if err != nil {
 		return remaining, err
 	}
-	if len(data) > 4 {
-		return remaining, fmt.Errorf("date size above 4 bytes")
+	if len(data) != 4 {
+		return remaining, fmt.Errorf("time of %d octets, want 4", len(data))
 	}
 	t.Hour = data[0]
 	t.Minute = data[1]
@@ -873,6 +899,43 @@ func (t *BACnetDateTime) Unmarshal(buf []byte) ([]byte, error) {
 	return remaining, nil
 }
 
+// NewBACnetDateTime returns the date and time of t, in t's location, to the
+// hundredth of a second.
+func NewBACnetDateTime(t time.Time) BACnetDateTime {
+	weekday := uint32(t.Weekday()) //nolint:gosec // 0..6; BACnet: Monday is 1, Sunday 7
+	if weekday == 0 {
+		weekday = 7
+	}
+	return BACnetDateTime{
+		date: Date{value: uint32(t.Year()-1900)<<24 | uint32(t.Month())<<16 | uint32(t.Day())<<8 | weekday}, //nolint:gosec // BACnet years are 1900..2154
+		time: Time{
+			Hour:     uint8(t.Hour()),                    //nolint:gosec
+			Minute:   uint8(t.Minute()),                  //nolint:gosec
+			Second:   uint8(t.Second()),                  //nolint:gosec
+			Hundreth: uint8(t.Nanosecond() / 10_000_000), //nolint:gosec
+		},
+	}
+}
+
+// Time returns the date and time in loc. It returns false if a field is
+// unspecified (255), a special value (such as "last day of month") or out of
+// range: the value then names no single instant.
+func (t *BACnetDateTime) Time(loc *time.Location) (time.Time, bool) {
+	year := int(t.date.value>>24) + 1900
+	month := time.Month(t.date.value >> 16 & 0xff)
+	day := int(t.date.value >> 8 & 0xff)
+	tm := t.time
+	if year == 1900+255 || month < 1 || month > 12 || day < 1 || day > 31 ||
+		tm.Hour > 23 || tm.Minute > 59 || tm.Second > 59 || tm.Hundreth > 99 {
+		return time.Time{}, false
+	}
+	v := time.Date(year, month, day, int(tm.Hour), int(tm.Minute), int(tm.Second), int(tm.Hundreth)*10_000_000, loc)
+	if v.Day() != day { // 30 February
+		return time.Time{}, false
+	}
+	return v, true
+}
+
 func (t *BACnetDateTime) MarshalPrimitive() ([]byte, error) {
 	dateBytes, err := t.date.MarshalPrimitive()
 	if err != nil {
@@ -900,105 +963,64 @@ func (a *Abstract) Value() []byte {
 }
 
 func (a *Abstract) Unmarshal(buf []byte) ([]byte, error) {
-	// extract original tag
-	if buf[0]&classMask == 0 {
-		return buf, fmt.Errorf("expected constructed data")
+	if len(buf) == 0 {
+		return buf, errEmptyBuffer
 	}
-	if buf[0]&lvtMask != 0b110 {
-		return buf, fmt.Errorf("buffer not starting with opening tag")
+	if buf[0]&classMask == 0 || buf[0]&lvtMask != 0b110 {
+		return buf, fmt.Errorf("buffer not starting with an opening tag")
 	}
-	tag := (buf[0] & tagNumberMask) >> tagNumberShift
-	startOffset := uint(1)
-	if tag == 15 {
-		tag = buf[1]
-		startOffset++
+	open, size, err := tagNumber(buf)
+	if err != nil {
+		return buf, err
 	}
-	tagStack := []byte{tag}
-	endOffset := startOffset
-	valueEnd := startOffset
-	for endOffset < uint(len(buf)) {
-		if buf[endOffset]&classMask == 0 {
-			currentTag := (buf[endOffset] & tagNumberMask) >> tagNumberShift
-			if currentTag == 0 || currentTag == 1 {
-				endOffset++
-			} else {
-				offset := uint(1)
-				if currentTag == 15 {
-					offset++ // we don't care about the tag value here, just skip over the byte
-				}
-				length := uint(buf[endOffset] & lvtMask)
-				if length < 5 {
-					offset += length
-				} else if length == 5 {
-					length = uint(buf[endOffset+offset])
-					offset++ // now pointing right after length byte
-					if length < 254 {
-						offset += length
-					} else if length < 65536 {
-						length = uint(buf[endOffset+offset])<<8 | uint(buf[endOffset+offset+1])
-						offset += 2 + length
-					} else {
-						length = uint(0)
-						for i := range 4 {
-							length = (length << 8) | uint(buf[endOffset+offset+uint(i)])
-						}
-						offset += 4 + length
-					}
-				} else {
-					return buf, fmt.Errorf("unexpected length value (%d) in application class tag", length)
-				}
-				endOffset += offset
+	nested := []uint{open}
+	start, pos := size, size
+	for {
+		if pos >= uint(len(buf)) {
+			return buf, fmt.Errorf("end of buffer before closing tag")
+		}
+		b := buf[pos]
+		number, size, err := tagNumber(buf[pos:])
+		if err != nil {
+			return buf, err
+		}
+		switch {
+		case b&classMask != 0 && b&lvtMask == 0b110:
+			nested = append(nested, number)
+			pos += size
+		case b&classMask != 0 && b&lvtMask == 0b111:
+			if nested[len(nested)-1] != number {
+				return buf, fmt.Errorf("tag mismatch at offset %d", pos)
 			}
-		} else {
-			// need to check if it is the closing of the outer tag
-			currentTag := (buf[endOffset] & tagNumberMask) >> tagNumberShift
-			offset := uint(1)
-			if currentTag == 15 {
-				currentTag = buf[endOffset+1]
-				offset++
+			nested = nested[:len(nested)-1]
+			if len(nested) == 0 {
+				a.value = buf[start:pos]
+				return buf[pos+size:], nil
 			}
-			length := uint(buf[endOffset] & lvtMask)
-			if length == 7 {
-				if tagStack[len(tagStack)-1] == currentTag {
-					tagStack = tagStack[:len(tagStack)-1]
-				} else {
-					return buf, fmt.Errorf("tag mismatch at offset %d", endOffset)
-				}
-				if len(tagStack) == 0 {
-					valueEnd = endOffset // value ends before the closing tag
-					endOffset += offset  // advance past closing tag
-					break
-				}
-			} else if length == 6 {
-				// another opening tag
-				tagStack = append(tagStack, currentTag)
-			} else if length == 5 {
-				length = uint(buf[endOffset+offset])
-				offset++ // now pointing right after length byte
-				if length < 254 {
-					offset += length
-				} else if length < 65536 {
-					length = uint(buf[endOffset+offset])<<8 | uint(buf[endOffset+offset+1])
-					offset += 2 + length
-				} else {
-					length = uint(0)
-					for i := range 4 {
-						length = (length << 8) | uint(buf[endOffset+offset+uint(i)])
-					}
-					offset += 4 + length
-				}
-			} else {
-				offset += length
+			pos += size
+		case b&classMask == 0 && number == uint(applicationTagBoolean):
+			pos += size // the value is in the tag
+		default:
+			_, rest, err := parseVarLen(uint((b&tagNumberMask)>>tagNumberShift), buf[pos:])
+			if err != nil {
+				return buf, fmt.Errorf("at offset %d: %w", pos, err)
 			}
-			endOffset += offset
+			pos = uint(len(buf) - len(rest))
 		}
 	}
-	if len(tagStack) != 0 {
-		return buf, fmt.Errorf("end of buffer before closing tag")
+}
+
+// tagNumber returns the number of the tag at the start of buf and the
+// number of octets that encode it.
+func tagNumber(buf []byte) (number, size uint, err error) {
+	number, err = ReadTag(buf)
+	if err != nil {
+		return 0, 0, err
 	}
-	a.value = buf[startOffset:valueEnd]
-	// return the remaining data of buf
-	return buf[endOffset:], nil
+	if (buf[0]&tagNumberMask)>>tagNumberShift == 15 {
+		return number, 2, nil
+	}
+	return number, 1, nil
 }
 
 func (a *Abstract) MarshalTagged(tag uint8) ([]byte, error) {
@@ -1096,6 +1118,9 @@ func ReadTag(buf []byte) (uint, error) {
 }
 
 func parseVarLen(tag uint, buf []byte) ([]byte, []byte, error) {
+	if len(buf) == 0 {
+		return nil, buf, errEmptyBuffer
+	}
 	length := uint(buf[0] & lvtMask)
 	offset := uint(1)
 	if tag == 15 {
