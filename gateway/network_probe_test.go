@@ -53,7 +53,7 @@ func addForeignRouter(t *testing.T, f *fixture, dnets ...bacnet.NetworkNumber) {
 func TestGatewayNetworkProbe(t *testing.T) {
 	f := newFixture(t)
 	addForeignRouter(t, f, virtNet, virtNet+1)
-	f.gw.SetNetworkProbe(200 * time.Millisecond)
+	f.gw.SetProbe(200 * time.Millisecond)
 	if _, err := f.gw.AddVirtualNetwork(VirtualNetworkConfig{PortID: 2, Network: virtNet}); err != nil {
 		t.Fatal(err) // not started: checked by Start
 	}

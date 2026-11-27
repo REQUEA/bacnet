@@ -10,6 +10,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"math"
@@ -92,6 +93,7 @@ func main() {
 	count := flag.Int("devices", 3, "number of virtual devices")
 	first := flag.Uint("first-instance", 2001, "device instance of the first virtual device")
 	routerInstance := flag.Uint("router-instance", 2000, "device instance of the router")
+	probe := flag.Duration("probe", 0, "check that the virtual network number and device instances are free, waiting this long for an answer (0: no check)")
 	flag.Parse()
 
 	log := logrus.New()
@@ -122,6 +124,7 @@ func main() {
 	}
 	// --- The router's own device, with a Network_Port per router port ---
 	gw := gateway.New(router)
+	gw.SetProbe(*probe)
 	routerDev := newDevice(uint32(*routerInstance), "Virtual Gateway Router", "Router") //nolint:gosec
 	if _, err := gw.SetRouterDevice(routerDev); err != nil {
 		log.Fatalf("router device: %v", err)
@@ -179,11 +182,13 @@ func main() {
 	if err := datalink.Start(); err != nil {
 		log.Fatalf("start datalink: %v", err)
 	}
-	if err := gw.Start(); err != nil {
+	if err := gw.Start(); errors.Is(err, gateway.ErrInstanceInUse) {
+		log.Errorf("devices left out: %v", err) // started with the others
+	} else if err != nil {
 		log.Fatalf("start gateway: %v", err)
 	}
 	log.Infof("gateway started: BACnet/IP network %d on %s:%d, virtual network %d with %d devices",
-		*ipNet, localIP, *port, *vNet, len(devices))
+		*ipNet, localIP, *port, *vNet, len(vnet.Devices()))
 
 	// Simulate the field values: a slow sine wave per device, published with COV.
 	go func() {

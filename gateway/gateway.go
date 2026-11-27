@@ -19,7 +19,7 @@
 //	vd, _ := vnet.AddDevice(gateway.VirtualDeviceConfig{Device: dev})
 //	_ = vd.AddObject(ai)
 //	_, _ = gw.SetRouterDevice(routerDev)        // optional, before Start
-//	gw.SetNetworkProbe(2 * time.Second)         // optional: check network numbers
+//	gw.SetProbe(2 * time.Second)                // optional: check numbers and instances
 //	err := gw.Start()                           // instead of router.Start()
 //
 // Virtual networks and devices can be added and removed before or after Start.
@@ -63,6 +63,7 @@ var (
 	ErrStarted           = errors.New("gateway already started")
 	ErrRouterDeviceSet   = errors.New("router device already set")
 	ErrNetworkInUse      = errors.New("network number announced by another router")
+	ErrInstanceInUse     = errors.New("device instance announced by another device")
 )
 
 // Gateway manages the virtual networks behind a router.
@@ -96,24 +97,34 @@ func (g *Gateway) Router() *networklayer.RouterNetworkEntity { return g.router }
 // virtual devices of this gateway.
 func (g *Gateway) RemoteDeviceCache() *objectmodel.RemoteDeviceCache { return g.remoteCache }
 
-// SetNetworkProbe makes the gateway check, before connecting a virtual
-// network, that no other router announces its network number: Start and
-// AddVirtualNetwork on a started gateway broadcast Who-Is-Router-To-Network
-// for it and wait up to wait for an answer, failing with ErrNetworkInUse if
-// one comes. 0, the default, disables the check. Whatever the setting, the
-// router logs an I-Am-Router-To-Network that announces one of its networks.
-func (g *Gateway) SetNetworkProbe(wait time.Duration) {
+// SetProbe makes the gateway check that the network numbers and device
+// instances it connects are not used elsewhere on the internetwork, as they
+// must be unique there. Before a virtual network is connected, it broadcasts
+// Who-Is-Router-To-Network for its number; before a virtual device announces
+// itself, the device broadcasts a Who-Is for its instance. Each check waits
+// up to wait for an answer from another router or device. 0, the default,
+// disables the checks.
+//
+// The checks run in Start, and in AddVirtualNetwork and AddDevice on a
+// started gateway, which fail with ErrNetworkInUse or ErrInstanceInUse.
+// Whatever the setting, the router logs an I-Am-Router-To-Network that
+// announces one of its networks.
+func (g *Gateway) SetProbe(wait time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.probeWait = wait
 }
 
-// probe returns ErrNetworkInUse if another router announces one of dnets,
-// when the network probe is enabled.
-func (g *Gateway) probe(dnets ...bacnet.NetworkNumber) error {
+func (g *Gateway) getProbeWait() time.Duration {
 	g.mu.Lock()
-	wait := g.probeWait
-	g.mu.Unlock()
+	defer g.mu.Unlock()
+	return g.probeWait
+}
+
+// probeNetworks returns ErrNetworkInUse if another router announces one of
+// dnets, when the probe is enabled.
+func (g *Gateway) probeNetworks(dnets ...bacnet.NetworkNumber) error {
+	wait := g.getProbeWait()
 	if wait <= 0 || len(dnets) == 0 {
 		return nil
 	}
@@ -123,13 +134,66 @@ func (g *Gateway) probe(dnets ...bacnet.NetworkNumber) error {
 	return nil
 }
 
+// probeDevices returns those of devices whose instance another device
+// announces, when the probe is enabled. Each device sends a Who-Is for its
+// instance; an I-Am for it received afterwards, from another address than
+// the device's, is a conflict.
+func (g *Gateway) probeDevices(devices []*VirtualDevice) []*VirtualDevice {
+	wait := g.getProbeWait()
+	if wait <= 0 || len(devices) == 0 {
+		return nil
+	}
+	start := time.Now()
+	for _, d := range devices {
+		instance := d.instance
+		if err := d.sh.WhoIs(&instance, &instance); err != nil {
+			logger.Error("gateway: Who-Is for device ", instance, " failed: ", err)
+		}
+	}
+	var conflicts []*VirtualDevice
+	pending := slices.Clone(devices)
+	deadline := start.Add(wait)
+	for len(pending) > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		pending = slices.DeleteFunc(pending, func(d *VirtualDevice) bool {
+			if g.instanceSeenElsewhere(d, start) {
+				conflicts = append(conflicts, d)
+				return true
+			}
+			return false
+		})
+	}
+	return conflicts
+}
+
+// instanceSeenElsewhere reports whether an I-Am for d's instance arrived
+// since start from another device than d.
+func (g *Gateway) instanceSeenElsewhere(d *VirtualDevice, start time.Time) bool {
+	for _, r := range g.remoteCache.GetAll() {
+		if uint32(r.DeviceObjectID())&0x3fffff != d.instance || r.AnnouncementTime().Before(start) {
+			continue
+		}
+		addr := r.Address()
+		own := addr != nil && addr.Mac != nil && bytes.Equal(addr.Mac.GetBytes(), d.mac) &&
+			(addr.Network == bacnet.LocalDNET || addr.Network == d.network.number)
+		if !own {
+			logger.Error("gateway: device instance ", d.instance, " is also announced by ", addr)
+			return true
+		}
+	}
+	return false
+}
+
 // Start starts the router and makes every virtual device announce itself with
 // I-Am. Devices added later announce themselves when added. Calling Start
 // more than once has no effect.
 //
-// With SetNetworkProbe, Start first checks that no other router announces
-// the virtual networks' numbers, and fails with ErrNetworkInUse, without
-// starting, if one does.
+// With SetProbe, Start first checks that no other router announces the
+// virtual networks' numbers, and fails with ErrNetworkInUse, without
+// starting, if one does. Once the router runs, it checks the device
+// instances: a device whose instance is announced by another device is
+// removed instead of announced, and Start returns ErrInstanceInUse, naming
+// it, with the gateway started.
 func (g *Gateway) Start() error {
 	g.mu.Lock()
 	if g.started {
@@ -142,7 +206,7 @@ func (g *Gateway) Start() error {
 	for _, vn := range networks {
 		dnets = append(dnets, vn.number)
 	}
-	if err := g.probe(dnets...); err != nil {
+	if err := g.probeNetworks(dnets...); err != nil {
 		return err
 	}
 
@@ -157,6 +221,17 @@ func (g *Gateway) Start() error {
 	g.mu.Unlock()
 
 	g.router.Start()
+	var devices []*VirtualDevice
+	for _, vn := range networks {
+		devices = append(devices, vn.Devices()...)
+	}
+	var errs []error
+	for _, d := range g.probeDevices(devices) {
+		errs = append(errs, fmt.Errorf("%w: %d", ErrInstanceInUse, d.instance))
+		if err := d.network.RemoveDevice(d.instance); err != nil {
+			logger.Error("gateway: removing device ", d.instance, ": ", err)
+		}
+	}
 	if rd != nil {
 		rd.UpdateNetworkPorts()
 		rd.announce()
@@ -166,7 +241,7 @@ func (g *Gateway) Start() error {
 			d.announce()
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (g *Gateway) isStarted() bool {
@@ -194,7 +269,7 @@ type VirtualNetworkConfig struct {
 }
 
 // AddVirtualNetwork creates a virtual network and connects the router to it.
-// On a started gateway with SetNetworkProbe, it fails with ErrNetworkInUse if
+// On a started gateway with SetProbe, it fails with ErrNetworkInUse if
 // another router announces the network number.
 func (g *Gateway) AddVirtualNetwork(cfg VirtualNetworkConfig) (*VirtualNetwork, error) {
 	if cfg.Network == bacnet.LocalDNET || cfg.Network == bacnet.BroadcastDNET {
@@ -204,7 +279,7 @@ func (g *Gateway) AddVirtualNetwork(cfg VirtualNetworkConfig) (*VirtualNetwork, 
 		return nil, fmt.Errorf("%w: %d", ErrDuplicateNetwork, cfg.Network)
 	}
 	if g.isStarted() {
-		if err := g.probe(cfg.Network); err != nil {
+		if err := g.probeNetworks(cfg.Network); err != nil {
 			return nil, err
 		}
 	}
@@ -362,7 +437,9 @@ type VirtualDeviceConfig struct {
 }
 
 // AddDevice creates a virtual device on this network. If the gateway is
-// started, the device announces itself with I-Am right away.
+// started, the device announces itself with I-Am right away; with SetProbe,
+// it first checks that no other device announces its instance, and fails
+// with ErrInstanceInUse if one does.
 func (vn *VirtualNetwork) AddDevice(cfg VirtualDeviceConfig) (*VirtualDevice, error) {
 	if cfg.Device == nil {
 		return nil, errors.New("VirtualDeviceConfig.Device is required")
@@ -386,6 +463,12 @@ func (vn *VirtualNetwork) AddDevice(cfg VirtualDeviceConfig) (*VirtualDevice, er
 		return nil, err
 	}
 	if vn.gateway.isStarted() {
+		if len(vn.gateway.probeDevices([]*VirtualDevice{d})) > 0 {
+			if err := vn.RemoveDevice(instance); err != nil {
+				logger.Error("gateway: removing device ", instance, ": ", err)
+			}
+			return nil, fmt.Errorf("%w: %d", ErrInstanceInUse, instance)
+		}
 		d.announce()
 	}
 	return d, nil
