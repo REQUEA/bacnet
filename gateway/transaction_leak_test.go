@@ -38,7 +38,7 @@ func TestTransactionsDoNotLeakGoroutines(t *testing.T) {
 	if err := vd.AddObject(objectmodel.NewCharacterStringValueObject(1, "Long", strings.Repeat("x", 2000))); err != nil {
 		t.Fatal(err)
 	}
-	f.gw.Start()
+	mustStart(t, f.gw)
 	f.waitRemote(t, 42)
 
 	read := func(dest *bacnet.BACnetAddress, objType bacnet.ObjectType, timeout time.Duration) error {
