@@ -158,6 +158,7 @@ func main() {
 		log.Fatalf("create BACnet/SC datalink: %v", err)
 	}
 	scPort := linklayer.NewBACnetSCPort(dl)
+	devObj0.SetDeviceUUID(dl.DeviceUUID()) // the device of the BACnet/SC node
 	nlPort1 := networklayer.NewPort(1, 1, scPort)
 
 	// --- Build BACnet/IP stack ---

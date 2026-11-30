@@ -1,6 +1,7 @@
 package servicelayer
 
 import (
+	"bytes"
 	"math"
 	"testing"
 	"time"
@@ -391,5 +392,69 @@ func TestCOVReceiveCallback(t *testing.T) {
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("timed out waiting for callback")
+	}
+}
+
+// Active_COV_Subscriptions of the server device lists the client's
+// subscriptions while they are active.
+func TestActiveCOVSubscriptions(t *testing.T) {
+	client, server, serverAddr := makeLoopbackPair(t)
+	server.RegisterCOVServices()
+	ai := objectmodel.NewAnalogInputObject(1, "AI1", bacnet.NoUnits)
+	if err := server.AddObject(server.Device(), ai); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := reqCtx(t)
+	defer cancel()
+	read := func() []byte {
+		t.Helper()
+		b, err := client.ReadPropertyRaw(ctx, serverAddr, uint16(bacnet.BacnetDevice), 1000, bacnet.ActiveCovSubscriptions, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	if b := read(); len(b) != 0 {
+		t.Fatalf("no subscription: % x", b)
+	}
+	if err := client.SubscribeCOV(ctx, serverAddr, 7, uint16(bacnet.AnalogInput), 1, false, 0); err != nil {
+		t.Fatal(err)
+	}
+	incr := float32(0.5)
+	if err := client.SubscribeCOVProperty(ctx, serverAddr, 8, uint16(bacnet.AnalogInput), 1, bacnet.StatusFlags, nil, nil, true, 600); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SubscribeCOVProperty(ctx, serverAddr, 9, uint16(bacnet.AnalogInput), 1, bacnet.PresentValue, nil, &incr, true, 600); err != nil {
+		t.Fatal(err)
+	}
+	b := read()
+	client6 := []byte{0x65, 0x06, 10, 0, 0, 1, 0xBA, 0xC0}
+	cov := append(append([]byte{0x0E, 0x0E, 0x1E, 0x21, 0x00}, client6...), 0x1F, 0x0F, 0x19, 0x07, 0x0F,
+		0x1E, 0x0C, 0x00, 0x00, 0x00, 0x01, 0x19, 0x55, 0x1F, // Present_Value
+		0x29, 0x00, 0x39, 0x00, // unconfirmed, no lifetime
+		0x4C, 0, 0, 0, 0) // the object's COV_Increment, 0
+	if !bytes.HasPrefix(b, cov) {
+		t.Errorf("SubscribeCOV entry: % x\nwant % x", b, cov)
+	}
+	flags := []byte{0x1E, 0x0C, 0x00, 0x00, 0x00, 0x01, 0x19, 0x6F, 0x1F, 0x29, 0x01, 0x3A} // Status_Flags, confirmed, 2-octet time
+	i := bytes.Index(b, flags)
+	if i < 0 {
+		t.Fatalf("no Status_Flags entry in % x", b)
+	}
+	if remaining := int(b[i+len(flags)])<<8 | int(b[i+len(flags)+1]); remaining < 590 || remaining > 600 {
+		t.Errorf("time remaining %d", remaining)
+	}
+	if rest := b[i+len(flags)+2:]; len(rest) == 0 || rest[0] != 0x0E {
+		t.Errorf("COV increment on Status_Flags: % x", rest)
+	}
+	if !bytes.HasSuffix(b, []byte{0x4C, 0x3F, 0, 0, 0}) {
+		t.Errorf("SubscribeCOVProperty increment 0.5 missing: % x", b)
+	}
+
+	if err := client.CancelCOV(ctx, serverAddr, 7, uint16(bacnet.AnalogInput), 1); err != nil {
+		t.Fatal(err)
+	}
+	if b := read(); bytes.HasPrefix(b, cov) || bytes.Count(b, []byte{0x0E, 0x0E}) != 2 {
+		t.Errorf("after cancelling: % x", b)
 	}
 }

@@ -240,6 +240,7 @@ func NewDeviceObject(
 		properties[bacnet.MaxSegmentsAccepted] = NewUnsignedProperty(true, maxSegmentsAccepted)
 	}
 	properties[bacnet.ApduSegmentTimeout] = NewUnsignedProperty(false, 5000)
+	properties[bacnet.LocalDate], properties[bacnet.LocalTime] = clockProperties()
 	o.markObjectTypeSupported(bacnet.BacnetDevice)
 
 	return o

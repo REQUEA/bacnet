@@ -71,6 +71,80 @@ func (sub *covSubscription) timeRemaining() uint32 {
 	return uint32(remaining.Seconds())
 }
 
+// activeCOVSubscriptions returns the subscriptions to the objects of device
+// d, for its Active_COV_Subscriptions property. A SubscribeCOV subscription
+// is listed as monitoring Present_Value. The COV increment is the one in use:
+// the subscription's, or else, for Present_Value, the object's COV_Increment;
+// for another numeric property, 0 (any change).
+func (sh *ServiceHandler) activeCOVSubscriptions(d *objectmodel.Device) []objectmodel.COVSubscription {
+	sh.covMu.Lock()
+	subs := make([]*covSubscription, 0, len(sh.covSubscriptions))
+	for _, sub := range sh.covSubscriptions {
+		if sub != nil {
+			subs = append(subs, sub)
+		}
+	}
+	sh.covMu.Unlock()
+	var out []objectmodel.COVSubscription
+	for _, sub := range subs {
+		obj := sh.db.GetObject(bacnet.ObjectType(sub.objectType), sub.objectInstance)
+		if obj == nil || obj.GetOwner() != d {
+			continue
+		}
+		pid := bacnet.PresentValue
+		if sub.propertyID != nil {
+			pid = *sub.propertyID
+		}
+		e := objectmodel.COVSubscription{
+			ProcessID:  sub.subscriberProcessID,
+			ObjectType: bacnet.ObjectType(sub.objectType), Instance: sub.objectInstance,
+			Property: pid, ArrayIndex: sub.propertyArrayIndex,
+			Confirmed: sub.confirmed, TimeRemaining: sub.timeRemaining(),
+			COVIncrement: covIncrementInUse(sub, obj, pid),
+		}
+		if sub.subscriber != nil {
+			e.Subscriber = *sub.subscriber
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// covIncrementInUse returns the COV increment applied to property pid of obj
+// for sub, nil if the property is not numeric.
+func covIncrementInUse(sub *covSubscription, obj objectmodel.Object, pid bacnet.PropertyIdentifier) *float32 {
+	if sub.covIncrement != nil {
+		v := *sub.covIncrement
+		return &v
+	}
+	value := func(id bacnet.PropertyIdentifier) (float64, bool) {
+		p := obj.GetProperty(id)
+		if p == nil {
+			return 0, false
+		}
+		b, err := p.MarshalValue()
+		if err != nil {
+			return 0, false
+		}
+		return numericValue(b)
+	}
+	if pid == bacnet.PresentValue {
+		// Objects with a numeric Present_Value have COV_Increment; a
+		// multi-state one is Unsigned but a state, not a quantity.
+		incr, ok := value(bacnet.CovIncrement)
+		if !ok {
+			return nil
+		}
+		v := float32(incr)
+		return &v
+	}
+	if _, numeric := value(pid); !numeric {
+		return nil
+	}
+	var zero float32
+	return &zero
+}
+
 func covSubMatchesKey(sub *covSubscription, addr *bacnet.BACnetAddress, processID uint32, objType uint16, objInstance uint32) bool {
 	return sub.subscriberProcessID == processID &&
 		sub.objectType == objType &&

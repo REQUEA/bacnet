@@ -150,6 +150,11 @@ func (rd *RouterDevice) UpdateNetworkPorts() {
 			continue
 		}
 		rd.ports[p.ID] = np
+		// A device with a BACnet/SC port has Device_UUID (12.11.69): the
+		// UUID of its BACnet/SC connections.
+		if sc, ok := p.DatalinkPort().(*linklayer.BACnetSCPort); ok && rd.device.DeviceObject().GetProperty(bacnet.DeviceUUID) == nil {
+			rd.device.DeviceObject().SetDeviceUUID(sc.DeviceUUID())
+		}
 	}
 	for id := range rd.ports {
 		if slices.ContainsFunc(ports, func(p *networklayer.Port) bool { return p.ID == id }) {

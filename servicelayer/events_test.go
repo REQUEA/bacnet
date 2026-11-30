@@ -92,6 +92,18 @@ func TestEventsThroughServices(t *testing.T) {
 		ack.EventType != bacnet.EventTypeOutOfRange || len(ack.EventValues) != 0 {
 		t.Errorf("ack notification %+v", ack)
 	}
+	if at, ok := ack.TimeStamp.Time(); !ok || at.Before(stamp) || time.Since(at) > time.Minute {
+		t.Errorf("ack notification time stamp % x, transition at %v", ack.TimeStamp, stamp)
+	}
+	// Acknowledged again, with OFFNORMAL: notified again, with the To State
+	// of the transition.
+	if err := client.AcknowledgeAlarm(ctx, serverAddr, 1, bacnet.AnalogInput, 1, bacnet.EventStateOffnormal,
+		n.TimeStamp, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if ack = next(); ack.NotifyType != bacnet.NotifyAckNotification || ack.ToState != bacnet.EventStateHighLimit {
+		t.Errorf("second ack notification %+v", ack)
+	}
 
 	ai.SetPresentValue(20)
 	server.CheckAndNotifyCOV(ai, bacnet.PresentValue)

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/REQUEA/bacnet"
+	"github.com/REQUEA/bacnet/linklayer"
+	"github.com/REQUEA/bacnet/networklayer"
 	"github.com/REQUEA/bacnet/objectmodel"
 )
 
@@ -233,5 +235,38 @@ func TestGatewayRoutingTable(t *testing.T) {
 	// Readable by a client.
 	if _, err := f.read(t, f.waitRemote(t, 100).Address(), bacnet.NetworkPort, 1, bacnet.RoutingTable); err != nil {
 		t.Errorf("reading Routing_Table: %v", err)
+	}
+}
+
+// A router device with a BACnet/SC port has Device_UUID, the UUID of the
+// port's BACnet/SC connections; without one, it has none.
+func TestGatewayRouterDeviceUUID(t *testing.T) {
+	f := newFixture(t)
+	plain, err := f.gw.SetRouterDevice(newDevice(100, "Router"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Device().DeviceObject().GetProperty(bacnet.DeviceUUID) != nil {
+		t.Error("Device_UUID without a BACnet/SC port")
+	}
+
+	f = newFixture(t)
+	dl, err := linklayer.NewBACnetSCDatalink(linklayer.BACnetSCConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := networklayer.NewPort(3, 30, linklayer.NewBACnetSCPort(dl))
+	sc.SetNetworkEntity(f.gw.Router())
+	if err := f.gw.Router().AddPort(sc); err != nil {
+		t.Fatal(err)
+	}
+	rd, err := f.gw.SetRouterDevice(newDevice(100, "Router"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uuid := dl.DeviceUUID()
+	got, err := rd.Device().DeviceObject().GetProperty(bacnet.DeviceUUID).MarshalValue()
+	if err != nil || !bytes.Equal(got, append([]byte{0x65, 0x10}, uuid[:]...)) {
+		t.Errorf("Device_UUID = % x, %v, want the port's % x", got, err, uuid)
 	}
 }
