@@ -132,7 +132,10 @@ type eventReporter struct {
 // The value is evaluated whenever the application reports a change with
 // ServiceHandler.CheckAndNotifyCOV (or ObjectBase.PropertyChanged), when a
 // client writes it, when the application sets an output's Feedback_Value,
-// and when Reliability changes.
+// and when Reliability changes. Evaluation starts once the object is in a
+// device and the service layer handles its events (NewServiceHandler):
+// Event_State stays NORMAL until then, and a value already offnormal is
+// notified then.
 func EnableIntrinsicReporting(obj Object, cfg EventConfig) error {
 	o := obj.base()
 	var alg eventAlgorithm
@@ -273,8 +276,13 @@ func (r *eventReporter) evaluate() {
 
 // evaluateLocked returns whether the event state changed, and the
 // notification to send. r.mu is held.
+//
+// Nothing is evaluated before the object is in a device whose database has
+// an event sink: a transition made then would be notified to nobody. Adding
+// the object and setting the sink evaluate it, so the transition is made
+// and notified then, whatever the order of the setup.
 func (r *eventReporter) evaluateLocked() (bool, *EventNotification) {
-	if !r.detection {
+	if !r.detection || !r.reporting() {
 		r.cancelPending()
 		return false, nil
 	}
@@ -366,6 +374,13 @@ func (r *eventReporter) transition(to bacnet.BACnetEventState, key any, now time
 		EventType: eventType, NotifyType: r.notifyType, AckRequired: ackRequired,
 		FromState: from, ToState: to, Values: values, Recipients: recipients,
 	}
+}
+
+// reporting reports whether the object is in a device whose transitions are
+// notified.
+func (r *eventReporter) reporting() bool {
+	d := r.o.GetOwner()
+	return d != nil && d.eventSink() != nil
 }
 
 // notificationClass returns the Notification Class object of the reporter,
