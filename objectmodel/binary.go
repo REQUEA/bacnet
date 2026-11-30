@@ -70,6 +70,20 @@ func (bo *BinaryOutputObject) CurrentCommandPriority() uint { return bo.cmd.curr
 // Present_Value. See AnalogOutputObject.OnPresentValueChange.
 func (bo *BinaryOutputObject) OnPresentValueChange(f func()) { bo.cmd.setOnChange(f) }
 
+// SetFeedbackValue sets Feedback_Value, the actual state of the output, and
+// evaluates the COMMAND_FAILURE algorithm of intrinsic reporting. The
+// property is added by the first call.
+func (bo *BinaryOutputObject) SetFeedbackValue(v bacnet.BinaryPV) error {
+	if err := checkBinary(encoding.NewEnumerated(uint32(v))); err != nil {
+		return err
+	}
+	if err := bo.SetProperty(bacnet.FeedbackValue, NewEnumeratedProperty(true, uint32(v))); err != nil {
+		return err
+	}
+	bo.PropertyChanged(bacnet.FeedbackValue)
+	return nil
+}
+
 // BinaryValueObject implements the BACnet Binary Value object type.
 // NewCommandableBinaryValueObject creates one whose Present_Value is
 // commanded.

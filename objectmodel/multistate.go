@@ -76,6 +76,20 @@ func (mo *MultiStateOutputObject) Relinquish(priority uint) error {
 // if it is Relinquish_Default.
 func (mo *MultiStateOutputObject) CurrentCommandPriority() uint { return mo.cmd.currentPriority() }
 
+// SetFeedbackValue sets Feedback_Value, the actual state of the output, and
+// evaluates the COMMAND_FAILURE algorithm of intrinsic reporting. The
+// property is added by the first call.
+func (mo *MultiStateOutputObject) SetFeedbackValue(state uint) error {
+	if err := checkStates(stateOf(mo.GetProperty(bacnet.NumberOfStates)))(newUnsigned(state)); err != nil {
+		return err
+	}
+	if err := mo.SetProperty(bacnet.FeedbackValue, NewUnsignedProperty(true, state)); err != nil {
+		return err
+	}
+	mo.PropertyChanged(bacnet.FeedbackValue)
+	return nil
+}
+
 // OnPresentValueChange registers f, called after each change of
 // Present_Value. See AnalogOutputObject.OnPresentValueChange.
 func (mo *MultiStateOutputObject) OnPresentValueChange(f func()) { mo.cmd.setOnChange(f) }

@@ -1,6 +1,7 @@
 package objectmodel
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -14,8 +15,9 @@ import (
 
 // EventConfig configures the intrinsic reporting of an object (ASHRAE 135,
 // 13.2): the event algorithm that fits its type, OUT_OF_RANGE for an analog
-// object and CHANGE_OF_STATE for a binary or multi-state one, and fault
-// detection from Reliability (CHANGE_OF_RELIABILITY).
+// object, CHANGE_OF_STATE for a binary or multi-state input or value, and
+// COMMAND_FAILURE for a binary or multi-state output, and fault detection
+// from Reliability (CHANGE_OF_RELIABILITY).
 type EventConfig struct {
 	// NotificationClass is the instance of the Notification Class object,
 	// in the same device, giving the priorities, acknowledgment
@@ -40,6 +42,10 @@ type EventConfig struct {
 	// value, BinaryActive or BinaryInactive), or the Alarm_Values of a
 	// Multi-state Input or Value.
 	AlarmValues []uint32
+
+	// COMMAND_FAILURE, for Binary and Multi-state Output, has no
+	// parameter: Present_Value is compared with Feedback_Value, set by the
+	// application with SetFeedbackValue.
 }
 
 // EventNotification is an event notification for the service layer to send
@@ -112,18 +118,21 @@ type eventReporter struct {
 }
 
 // EnableIntrinsicReporting adds intrinsic reporting to obj, an Analog Input,
-// Output or Value, Binary Input or Value, or Multi-state Input or Value. Its
-// Event_State then follows the event algorithm, and the IN_ALARM flag of
-// Status_Flags is set while it is not NORMAL.
+// Output or Value, a Binary Input, Output or Value, or a Multi-state Input,
+// Output or Value. Its Event_State then follows the event algorithm, and the
+// IN_ALARM flag of Status_Flags is set while it is not NORMAL.
 //
 // The object gets the properties Event_Detection_Enable, Notification_Class,
 // Event_Enable, Notify_Type, Time_Delay (writable), Acked_Transitions,
 // Event_Time_Stamps, and those of its algorithm: High_Limit, Low_Limit,
-// Deadband and Limit_Enable, or Alarm_Value, or Alarm_Values (writable).
+// Deadband and Limit_Enable, or Alarm_Value, or Alarm_Values (writable), or
+// for an output Feedback_Value, which starts equal to Present_Value if the
+// application has not set it.
 //
 // The value is evaluated whenever the application reports a change with
 // ServiceHandler.CheckAndNotifyCOV (or ObjectBase.PropertyChanged), when a
-// client writes it, and when Reliability changes.
+// client writes it, when the application sets an output's Feedback_Value,
+// and when Reliability changes.
 func EnableIntrinsicReporting(obj Object, cfg EventConfig) error {
 	o := obj.base()
 	var alg eventAlgorithm
@@ -150,6 +159,11 @@ func EnableIntrinsicReporting(obj Object, cfg EventConfig) error {
 			return errors.New("intrinsic reporting: no alarm value")
 		}
 		alg = &changeOfState{alarm: slices.Clone(cfg.AlarmValues), multiState: true}
+	case bacnet.BinaryOutput, bacnet.MultiStateOutput:
+		if err := initFeedback(obj); err != nil {
+			return err
+		}
+		alg = commandFailure{}
 	default:
 		return fmt.Errorf("intrinsic reporting: not supported for %v", t)
 	}
@@ -213,7 +227,7 @@ func EnableIntrinsicReporting(obj Object, cfg EventConfig) error {
 	o.mu.Unlock()
 	o.watch(func(id bacnet.PropertyIdentifier) {
 		switch id {
-		case bacnet.PresentValue, bacnet.StatusFlags, bacnet.Reliability, bacnet.OutOfService:
+		case bacnet.PresentValue, bacnet.StatusFlags, bacnet.Reliability, bacnet.OutOfService, bacnet.FeedbackValue:
 			r.evaluate()
 		}
 	})
@@ -366,19 +380,23 @@ func (r *eventReporter) notificationClass() *NotificationClassObject {
 }
 
 // reliabilityValues returns the change-of-reliability event-values:
-// reliability [0], status-flags [1], and the Present_Value in
-// property-values [2].
+// reliability [0], status-flags [1], and in property-values [2] the
+// Present_Value, then the Feedback_Value of an output (Table 13-5).
 func (r *eventReporter) reliabilityValues(flags []byte) []byte {
 	rel, _ := encoding.NewEnumerated(uint32(r.o.Reliability())).MarshalTagged(0)
 	inner := append(rel, flags...)
-	var pv []byte
-	if p := r.o.GetProperty(bacnet.PresentValue); p != nil {
+	var values []byte
+	for _, pid := range []bacnet.PropertyIdentifier{bacnet.PresentValue, bacnet.FeedbackValue} {
+		p := r.o.GetProperty(pid)
+		if p == nil {
+			continue
+		}
 		if v, err := p.MarshalValue(); err == nil {
-			id, _ := encoding.NewEnumerated(uint32(bacnet.PresentValue)).MarshalTagged(0)
-			pv = append(id, constructed(2, v)...)
+			id, _ := encoding.NewEnumerated(uint32(pid)).MarshalTagged(0)
+			values = append(append(values, id...), constructed(2, v)...)
 		}
 	}
-	inner = append(inner, constructed(2, pv)...)
+	inner = append(inner, constructed(2, values)...)
 	return constructed(uint8(bacnet.EventTypeChangeOfReliability), inner)
 }
 
@@ -717,4 +735,62 @@ func (p *alarmValuesProperty) UnmarshalValue(data []byte) error {
 		list = append(list, uint32(u.Value())) //nolint:gosec // checked above
 	}
 	return p.SetValue(list)
+}
+
+// --- COMMAND_FAILURE ---
+
+// commandFailure is the COMMAND_FAILURE algorithm (ASHRAE 135, 13.3.4), for
+// a Binary or Multi-state Output: OFFNORMAL while Feedback_Value differs
+// from Present_Value.
+type commandFailure struct{}
+
+func (commandFailure) eventType() bacnet.EventTypeValue { return bacnet.EventTypeCommandFailure }
+
+func (commandFailure) target(o *ObjectBase, state bacnet.BACnetEventState) (bacnet.BACnetEventState, any) {
+	pv, fb, ok := commandAndFeedback(o)
+	switch {
+	case !ok:
+		return state, nil
+	case bytes.Equal(pv, fb):
+		return bacnet.EventStateNormal, nil
+	}
+	return bacnet.EventStateOffnormal, nil
+}
+
+// values returns the command-failure event-values: command-value [0],
+// status-flags [1], feedback-value [2].
+func (commandFailure) values(o *ObjectBase, _ bacnet.BACnetEventState, flags []byte) []byte {
+	pv, fb, _ := commandAndFeedback(o)
+	inner := append(constructed(0, pv), flags...)
+	inner = append(inner, constructed(2, fb)...)
+	return constructed(uint8(bacnet.EventTypeCommandFailure), inner)
+}
+
+func (commandFailure) addProperties(*eventReporter, map[bacnet.PropertyIdentifier]Property) {}
+
+// commandAndFeedback returns the encoded Present_Value and Feedback_Value of
+// o.
+func commandAndFeedback(o *ObjectBase) (pv, fb []byte, ok bool) {
+	p, f := o.GetProperty(bacnet.PresentValue), o.GetProperty(bacnet.FeedbackValue)
+	if p == nil || f == nil {
+		return nil, nil, false
+	}
+	pv, err1 := p.MarshalValue()
+	fb, err2 := f.MarshalValue()
+	return pv, fb, err1 == nil && err2 == nil
+}
+
+// initFeedback gives an output without Feedback_Value one equal to its
+// Present_Value.
+func initFeedback(obj Object) error {
+	if obj.GetProperty(bacnet.FeedbackValue) != nil {
+		return nil
+	}
+	switch o := obj.(type) {
+	case *BinaryOutputObject:
+		return o.SetFeedbackValue(o.GetPresentValue())
+	case *MultiStateOutputObject:
+		return o.SetFeedbackValue(o.GetPresentValue())
+	}
+	return fmt.Errorf("intrinsic reporting: %T has no Feedback_Value", obj)
 }
