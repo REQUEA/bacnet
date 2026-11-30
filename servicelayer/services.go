@@ -73,6 +73,7 @@ func (sh *ServiceHandler) RegisterCOVServices() {
 	sh.RegisterConfirmedService(bacnet.ConfirmedServiceChoiceSubscribeCovProperty, &SubscribeCOVPropertyService{sh})
 	sh.RegisterConfirmedService(bacnet.ConfirmedServiceChoiceConfirmedCovNotification, &ConfirmedCOVNotificationService{sh})
 	sh.RegisterUnconfirmedService(bacnet.UnconfirmedServiceChoiceUnconfirmedCovNotification, &UnconfirmedCOVNotificationService{sh})
+	sh.db.SetCOVSubscriptions(sh.activeCOVSubscriptions)
 }
 
 // GetRemoteDevice returns the cached remote device with the given instance number,

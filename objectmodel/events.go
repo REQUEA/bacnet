@@ -383,8 +383,10 @@ func (r *eventReporter) reliabilityValues(flags []byte) []byte {
 }
 
 // Acknowledge acknowledges the transition of obj to event state state
-// (AcknowledgeAlarm), whose time stamp must satisfy sameTime. It returns the
-// ack notification to send, nil if the transition was already acknowledged.
+// (AcknowledgeAlarm, 13.5.2), whose time stamp must satisfy sameTime. A state
+// of OFFNORMAL matches any off-normal state. It returns the ack notification
+// to send, time stamped at, nil if obj has no Notification Class. An
+// acknowledgment of a transition already acknowledged is notified again.
 func Acknowledge(obj Object, state bacnet.BACnetEventState, sameTime func(time.Time) bool, at time.Time) (*EventNotification, error) {
 	r := obj.base().reporter()
 	if r == nil {
@@ -393,14 +395,12 @@ func Acknowledge(obj Object, state bacnet.BACnetEventState, sameTime func(time.T
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	tr := bacnet.TransitionTo(state)
-	if r.stamps[tr].IsZero() || r.toStates[tr] != state {
+	to := r.toStates[tr]
+	if r.stamps[tr].IsZero() || (to != state && state != bacnet.EventStateOffnormal) {
 		return nil, NewAccessError(bacnet.ServicesError, bacnet.InvalidEventState, nil)
 	}
 	if !sameTime(r.stamps[tr]) {
 		return nil, NewAccessError(bacnet.ServicesError, bacnet.InvalidTimeStamp, nil)
-	}
-	if r.acked[tr] {
-		return nil, nil
 	}
 	r.acked[tr] = true
 	nc := r.notificationClass()
@@ -411,9 +411,9 @@ func Acknowledge(obj Object, state bacnet.BACnetEventState, sameTime func(time.T
 	id := objectID(obj)
 	return &EventNotification{
 		ObjectType: bacnet.ObjectType(id.ObjType()), Instance: id.Instance(),
-		TimeStamp: r.stamps[tr], NotificationClass: r.nc, Priority: priority,
+		TimeStamp: at, NotificationClass: r.nc, Priority: priority,
 		EventType: r.eventTypes[tr], NotifyType: bacnet.NotifyAckNotification,
-		ToState: state, Recipients: recipients,
+		ToState: to, Recipients: recipients,
 	}, nil
 }
 

@@ -172,12 +172,16 @@ func TestOutOfRange(t *testing.T) {
 	if _, err := Acknowledge(ai, bacnet.EventStateHighLimit, same, time.Now()); !errors.As(err, &ae) || ae.Code != bacnet.InvalidEventState {
 		t.Errorf("wrong state: %v", err)
 	}
-	ack, err := Acknowledge(ai, bacnet.EventStateLowLimit, same, time.Now())
+	// OFFNORMAL acknowledges any off-normal state; the notification has the
+	// transition's To State and the time of the acknowledgment.
+	at := stamp.Add(time.Minute)
+	ack, err := Acknowledge(ai, bacnet.EventStateOffnormal, same, at)
 	if err != nil || ack == nil || ack.NotifyType != bacnet.NotifyAckNotification || ack.ToState != bacnet.EventStateLowLimit ||
-		ack.EventType != bacnet.EventTypeOutOfRange || !ack.TimeStamp.Equal(stamp) || len(ack.Recipients) != 1 {
+		ack.EventType != bacnet.EventTypeOutOfRange || !ack.TimeStamp.Equal(at) || len(ack.Recipients) != 1 {
 		t.Fatalf("ack notification %+v, %v", ack, err)
 	}
-	if again, err := Acknowledge(ai, bacnet.EventStateLowLimit, same, time.Now()); again != nil || err != nil {
+	if again, err := Acknowledge(ai, bacnet.EventStateLowLimit, same, at.Add(time.Second)); err != nil || again == nil ||
+		again.ToState != bacnet.EventStateLowLimit || !again.TimeStamp.Equal(at.Add(time.Second)) {
 		t.Errorf("acknowledged twice: %+v, %v", again, err)
 	}
 	if s := f.dev.EventSummaries(); len(s) != 1 || s[0].AckedTransitions != [3]bool{true, true, true} {

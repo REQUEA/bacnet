@@ -88,6 +88,7 @@ func main() {
 
 	// Create a port and register it.
 	scPort := linklayer.NewBACnetSCPort(dl)
+	devObj.SetDeviceUUID(dl.DeviceUUID())
 
 	// Wire up the network layer.
 	nlPort := networklayer.NewPort(1, 10, scPort)

@@ -387,4 +387,5 @@ const (
 	CurrentCommandPriority PropertyIdentifier = 431
 	ProtocolLevel          PropertyIdentifier = 482
 	ReferencePort          PropertyIdentifier = 483
+	DeviceUUID             PropertyIdentifier = 507 // Device_UUID
 )

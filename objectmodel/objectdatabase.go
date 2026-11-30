@@ -35,6 +35,9 @@ type ObjectDatabase struct {
 	// services are the services marked with MarkServiceSupported.
 	services []bacnet.BACnetServicesSupported
 	sink     EventSink
+	// covSubscriptions are the entries of Active_COV_Subscriptions, set with
+	// SetCOVSubscriptions.
+	covSubscriptions func(d *Device) []COVSubscription
 }
 
 // compile-time check
@@ -154,6 +157,9 @@ func (db *ObjectDatabase) AddDevice(device *Device) error {
 	}
 	if db.sink != nil {
 		go device.setEventSink(db.sink)
+	}
+	if db.covSubscriptions != nil {
+		device.setCOVSubscriptions(db.covSubscriptions)
 	}
 	return nil
 }

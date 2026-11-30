@@ -29,7 +29,8 @@ const (
 type BACnetSCConfig struct {
 	// VMAC is this device's Virtual MAC Address. Auto-generated if zero.
 	VMAC BVMAC
-	// DeviceUUID is the 16-byte device UUID sent in Connect-Request/Accept. Auto-generated if zero.
+	// DeviceUUID is the 16-byte device UUID sent in Connect-Request/Accept,
+	// also the Device_UUID of the device. Generated (version 4) if zero.
 	DeviceUUID [16]byte
 	// TLSConfig is the TLS configuration. When nil, InsecureSkipVerify is used (dev mode).
 	TLSConfig *tls.Config
@@ -111,7 +112,9 @@ type BACnetSCDatalink struct {
 
 // NewBACnetSCDatalink creates a new BACnet/SC datalink with the given config.
 // If cfg.VMAC is all-zeros a random VMAC is generated.
-// If cfg.DeviceUUID is all-zeros a random UUID is generated.
+// If cfg.DeviceUUID is all-zeros a random (version 4) UUID is generated. A
+// deployed device keeps the same UUID (12.11.69): the product generates it
+// once, stores it, and passes it in cfg.
 func NewBACnetSCDatalink(cfg BACnetSCConfig) (*BACnetSCDatalink, error) {
 	if cfg.VMAC == (BVMAC{}) {
 		v, err := NewRandomVMAC()
@@ -125,6 +128,8 @@ func NewBACnetSCDatalink(cfg BACnetSCConfig) (*BACnetSCDatalink, error) {
 		if _, err := rand.Read(cfg.DeviceUUID[:]); err != nil {
 			return nil, fmt.Errorf("sc: generate device UUID: %w", err)
 		}
+		cfg.DeviceUUID[6] = cfg.DeviceUUID[6]&0x0F | 0x40 // version 4 (RFC 4122)
+		cfg.DeviceUUID[8] = cfg.DeviceUUID[8]&0x3F | 0x80 // RFC 4122 variant
 	}
 	return &BACnetSCDatalink{
 		cfg:         cfg,
@@ -136,6 +141,12 @@ func NewBACnetSCDatalink(cfg BACnetSCConfig) (*BACnetSCDatalink, error) {
 // VMAC returns this device's Virtual MAC Address.
 func (dl *BACnetSCDatalink) VMAC() BVMAC {
 	return dl.cfg.VMAC
+}
+
+// DeviceUUID returns the device UUID sent in Connect-Request and
+// Connect-Accept, which the device's Device_UUID property must also give.
+func (dl *BACnetSCDatalink) DeviceUUID() [16]byte {
+	return dl.cfg.DeviceUUID
 }
 
 // AddPort registers a BACnetSCPort with this datalink.
@@ -893,6 +904,9 @@ func NewBACnetSCPort(dl *BACnetSCDatalink) *BACnetSCPort {
 	dl.AddPort(p)
 	return p
 }
+
+// DeviceUUID returns the device UUID of the port's datalink.
+func (p *BACnetSCPort) DeviceUUID() [16]byte { return p.datalink.DeviceUUID() }
 
 // SetNPDUHandler registers the network layer handler.
 func (p *BACnetSCPort) SetNPDUHandler(h NPDUHandler) {
