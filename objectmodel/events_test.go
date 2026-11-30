@@ -536,3 +536,61 @@ func TestCommandFailureMultiState(t *testing.T) {
 		t.Errorf("command following the feedback %+v", n)
 	}
 }
+
+// A value already offnormal when the object joins the device, or before the
+// database has an event sink, is notified once both are there.
+func TestEventBeforeJoining(t *testing.T) {
+	f := newEventFixture(t)
+	ai := NewAnalogInputObject(1, "Temperature", bacnet.DegreesCelsius)
+	ai.SetPresentValue(40) // above the high limit
+	if err := EnableIntrinsicReporting(ai, analogConfig()); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := ai.GetProperty(bacnet.EventState).MarshalValue(); !bytes.Equal(b, []byte{0x91, 0x00}) {
+		t.Errorf("Event_State before joining a device = % x, want NORMAL", b)
+	}
+	f.add(t, ai)
+	if n := f.next(t); n.ToState != bacnet.EventStateHighLimit || len(n.Recipients) != 1 || !n.AckRequired {
+		t.Errorf("after joining %+v", n)
+	}
+
+	// A device whose database gets its sink after the object.
+	dev := NewDevice(NewDeviceObject(
+		bacnet.BACnetObjectIdentifier(uint32(bacnet.BacnetDevice)<<22|2),
+		"Dev2", bacnet.DeviceStatusOperational, "V", 1, "M", "1", "1",
+		nil, nil, 1476, bacnet.SegmentationSupportNone, 3000, 3, 0, 1,
+	))
+	db := NewObjectDatabase(&RemoteDeviceCache{})
+	if err := db.AddDevice(dev); err != nil {
+		t.Fatal(err)
+	}
+	nc := NewNotificationClass(5, "Alarms", [3]uint8{10, 20, 30}, [3]bool{true, false, false})
+	bv := NewBinaryValueObject(1, "Door")
+	if err := bv.SetPresentValue(bacnet.BinaryActive); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableIntrinsicReporting(bv, EventConfig{
+		NotificationClass: 5, EventEnable: [3]bool{true, true, true}, AlarmValues: []uint32{1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, obj := range []Object{nc, bv} {
+		if err := db.AddObject(dev, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events := make(chan *EventNotification, 4)
+	db.SetEventSink(func(_ Object, n *EventNotification) {
+		if n != nil {
+			events <- n
+		}
+	})
+	select {
+	case n := <-events:
+		if n.ToState != bacnet.EventStateOffnormal || !n.AckRequired {
+			t.Errorf("after the sink was set %+v", n)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no notification once the sink is set")
+	}
+}
