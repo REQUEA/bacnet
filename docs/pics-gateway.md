@@ -106,7 +106,9 @@ described in the virtual devices PICS.
   the NPDUs for that network there. I-Could-Be-Router-To-Network and
   Establish/Disconnect-Connection-To-Network (half routers) are not
   supported.
-- Network security (clause 24): not supported.
+- Security: 135-2024 removed the network security of clause 24. A BACnet/SC
+  port (Annex AB) secures its connections with TLS; BACnet/IP ports are not
+  secured. Authentication and authorization (clause 17) are not supported.
 
 ## Segmentation
 
