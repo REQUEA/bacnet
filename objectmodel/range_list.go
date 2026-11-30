@@ -109,6 +109,15 @@ func (p *RangeListProperty) purge() {
 }
 
 // trim drops the oldest records beyond the buffer size. p.mu is held.
+// dropOldest removes the oldest record, if any.
+func (p *RangeListProperty) dropOldest() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.records) > 0 {
+		p.records = slices.Clone(p.records[1:])
+	}
+}
+
 func (p *RangeListProperty) trim() {
 	if p.size > 0 && len(p.records) > p.size {
 		p.records = slices.Clone(p.records[len(p.records)-p.size:])

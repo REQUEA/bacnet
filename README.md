@@ -186,6 +186,12 @@ trend, err := objectmodel.NewTrendLog(1, "Temperature log", objectmodel.TrendLog
 - Without `Object`, the application adds the records itself, for example
   history read from the field device:
   `trend.Append(at, objectmodel.RealDatum(v))`.
+- `StartTime` and `StopTime` (Start_Time and Stop_Time, writable by
+  clients) limit logging to a period; the log records when it starts and
+  stops logging.
+- With `Object`, a client writing Log_Interval switches between polled and
+  COV logging: 0 makes a polled log a COV one, a non-zero value a COV log a
+  polled one, which then polls without `Start`.
 
 ## Alarms and events
 
