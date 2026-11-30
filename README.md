@@ -215,8 +215,10 @@ err := objectmodel.EnableIntrinsicReporting(temp, objectmodel.EventConfig{
 })
 ```
 
-- Analog objects use OUT_OF_RANGE; binary and multi-state ones
-  CHANGE_OF_STATE with `AlarmValues`. A Reliability other than
+- Analog objects use OUT_OF_RANGE; binary and multi-state inputs and values
+  CHANGE_OF_STATE with `AlarmValues`; binary and multi-state outputs
+  COMMAND_FAILURE, comparing Present_Value with the Feedback_Value the
+  application reports with `SetFeedbackValue`. A Reliability other than
   NO_FAULT_DETECTED puts any of them in FAULT.
 - The value is evaluated when it changes through `CheckAndNotifyCOV` or a
   client's WriteProperty, and when Reliability changes.

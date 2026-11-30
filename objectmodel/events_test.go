@@ -457,3 +457,82 @@ func TestNotificationClassRecipients(t *testing.T) {
 		t.Error("truncated list accepted")
 	}
 }
+
+// A Binary Output whose Feedback_Value differs from Present_Value is
+// OFFNORMAL (COMMAND_FAILURE), and NORMAL again once they agree.
+func TestCommandFailure(t *testing.T) {
+	f := newEventFixture(t)
+	bo := NewBinaryOutputObject(1, "Fan", bacnet.BinaryInactive)
+	if err := EnableIntrinsicReporting(bo, EventConfig{NotificationClass: 5, EventEnable: [3]bool{true, true, true}}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := bo.GetProperty(bacnet.FeedbackValue).MarshalValue(); err != nil || !bytes.Equal(b, []byte{0x91, 0x00}) {
+		t.Fatalf("initial Feedback_Value % x, %v; want Present_Value", b, err)
+	}
+	f.add(t, bo)
+	f.none(t)
+
+	if err := bo.Command(bacnet.BinaryActive, 8); err != nil {
+		t.Fatal(err)
+	}
+	bo.PropertyChanged(bacnet.PresentValue)
+	n := f.next(t)
+	want := []byte{
+		0x3E,
+		0x0E, 0x91, 0x01, 0x0F, // command-value: active
+		0x1A, 0x04, 0x80, // in alarm
+		0x2E, 0x91, 0x00, 0x2F, // feedback-value: inactive
+		0x3F,
+	}
+	if n.ToState != bacnet.EventStateOffnormal || n.EventType != bacnet.EventTypeCommandFailure || !bytes.Equal(n.Values, want) {
+		t.Errorf("command failure %+v, values % x, want % x", n, n.Values, want)
+	}
+	if err := bo.SetFeedbackValue(bacnet.BinaryActive); err != nil {
+		t.Fatal(err)
+	}
+	if n = f.next(t); n.ToState != bacnet.EventStateNormal || n.EventType != bacnet.EventTypeCommandFailure {
+		t.Errorf("feedback following the command %+v", n)
+	}
+	if err := bo.SetFeedbackValue(2); err == nil {
+		t.Error("Feedback_Value 2 accepted")
+	}
+
+	// A fault reports Present_Value and Feedback_Value (Table 13-5).
+	bo.SetReliability(bacnet.ReliabilityNoOutput)
+	n = f.next(t)
+	values := []byte{
+		0x2E, 0x09, 0x55, 0x2E, 0x91, 0x01, 0x2F, // Present_Value active
+		0x09, 0x28, 0x2E, 0x91, 0x01, 0x2F, // Feedback_Value active
+		0x2F, 0xFF, 0x13,
+	}
+	if n.ToState != bacnet.EventStateFault || !bytes.HasSuffix(n.Values, values) {
+		t.Errorf("fault %+v, values % x", n, n.Values)
+	}
+}
+
+func TestCommandFailureMultiState(t *testing.T) {
+	f := newEventFixture(t)
+	mo := NewMultiStateOutputObject(1, "Speed", []string{"Stopped", "Slow", "Fast"}, 1)
+	if err := EnableIntrinsicReporting(mo, EventConfig{NotificationClass: 5, EventEnable: [3]bool{true, true, true}}); err != nil {
+		t.Fatal(err)
+	}
+	f.add(t, mo)
+	if err := mo.SetFeedbackValue(3); err != nil {
+		t.Fatal(err)
+	}
+	n := f.next(t)
+	want := []byte{0x3E, 0x0E, 0x21, 0x01, 0x0F, 0x1A, 0x04, 0x80, 0x2E, 0x21, 0x03, 0x2F, 0x3F}
+	if n.ToState != bacnet.EventStateOffnormal || !bytes.Equal(n.Values, want) {
+		t.Errorf("multi-state command failure %+v, values % x, want % x", n, n.Values, want)
+	}
+	if err := mo.SetFeedbackValue(4); err == nil {
+		t.Error("Feedback_Value 4 of 3 states accepted")
+	}
+	if err := mo.Command(3, 8); err != nil {
+		t.Fatal(err)
+	}
+	mo.PropertyChanged(bacnet.PresentValue)
+	if n = f.next(t); n.ToState != bacnet.EventStateNormal {
+		t.Errorf("command following the feedback %+v", n)
+	}
+}
