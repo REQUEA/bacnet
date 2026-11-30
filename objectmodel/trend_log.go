@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -38,34 +39,45 @@ type TrendLogConfig struct {
 	Property bacnet.PropertyIdentifier
 	// Enable starts the log enabled.
 	Enable bool
+	// StartTime and StopTime limit logging to StartTime <= t < StopTime
+	// (Start_Time, Stop_Time); zero leaves that end open.
+	StartTime, StopTime time.Time
 }
 
 // TrendLog implements the Trend Log object type (ASHRAE 135, 12.25): a
 // buffer of BACnetLogRecords, read with ReadRange, filled from a property of
 // another object of the device, or by the application with Append.
 //
-// Properties: Enable (W), Stop_When_Full (W), Buffer_Size, Log_Buffer,
-// Record_Count (W: writing 0 empties the buffer), Total_Record_Count,
-// Logging_Type, Status_Flags, Event_State, Reliability; Log_Interval (W)
-// for a polled log, Trigger (W) for a triggered one, and
+// Properties: Enable (W), Start_Time (W), Stop_Time (W), Stop_When_Full
+// (W), Buffer_Size, Log_Buffer, Record_Count (W: writing 0 empties the
+// buffer), Total_Record_Count, Logging_Type, Status_Flags, Event_State,
+// Reliability; Log_Interval (W) for a polled log, and for a COV log with a
+// monitored property; Trigger (W) for a triggered log; and
 // Log_DeviceObjectProperty when it monitors a property.
 //
-// A log-status record is added when the log is enabled or disabled, and
-// when the buffer is emptied. Intrinsic reporting (BUFFER_READY
-// notifications), Start_Time and Stop_Time, and time-change records are not
-// implemented.
+// Logging happens while Enable is TRUE and the time is within Start_Time and
+// Stop_Time. A log-status record is added when logging starts or stops, for
+// either reason, and when the buffer is emptied. Writing 0 to the
+// Log_Interval of a polled log with a monitored property makes it a COV log,
+// and writing a non-zero value to that of a COV log makes it a polled one
+// (12.25.9). Intrinsic reporting (BUFFER_READY notifications) is not
+// implemented. Time-change records do not apply: the stack never sets the
+// clock.
 type TrendLog struct {
 	*ObjectBase
 	buffer     *RangeListProperty
 	now        func() time.Time
 	size       int
-	loggingTyp bacnet.LoggingTypeValue
 	source     Object
 	sourceProp bacnet.PropertyIdentifier
 	reset      chan struct{} // tells the polling goroutine Log_Interval changed
 
 	mu           sync.Mutex
 	enable       bool
+	loggingType  bacnet.LoggingTypeValue
+	start, end   time.Time // Start_Time, Stop_Time; zero: unspecified
+	active       bool      // logging, as last recorded in a log-status record
+	window       *time.Timer
 	stopWhenFull bool
 	interval     time.Duration
 	stop         chan struct{} // closed by Stop; nil while not polling
@@ -96,7 +108,9 @@ func NewTrendLog(instance uint32, name string, cfg TrendLogConfig) (*TrendLog, e
 		buffer:       &RangeListProperty{now: time.Now, size: int(cfg.BufferSize)},
 		now:          time.Now,
 		size:         int(cfg.BufferSize),
-		loggingTyp:   cfg.LoggingType,
+		loggingType:  cfg.LoggingType,
+		start:        cfg.StartTime,
+		end:          cfg.StopTime,
 		source:       cfg.Object,
 		sourceProp:   cfg.Property,
 		reset:        make(chan struct{}, 1),
@@ -104,8 +118,12 @@ func NewTrendLog(instance uint32, name string, cfg TrendLogConfig) (*TrendLog, e
 		stopWhenFull: cfg.StopWhenFull,
 		interval:     cfg.LogInterval.Truncate(10 * time.Millisecond),
 	}
+	t.active = t.enable && t.inWindow(time.Now())
+	t.update() // schedules the first Start_Time or Stop_Time
 	p := t.properties
 	p[bacnet.Enable] = NewBooleanFuncProperty(locked(&t.mu, func() bool { return t.enable }), t.SetEnable)
+	p[bacnet.StartTime] = &dateTimeProperty{get: locked(&t.mu, func() time.Time { return t.start }), set: t.setStartTime}
+	p[bacnet.StopTime] = &dateTimeProperty{get: locked(&t.mu, func() time.Time { return t.end }), set: t.setStopTime}
 	p[bacnet.StopWhenFull] = NewBooleanFuncProperty(locked(&t.mu, func() bool { return t.stopWhenFull }), t.setStopWhenFull)
 	p[bacnet.BufferSize] = NewUnsignedProperty(true, uint(cfg.BufferSize))
 	p[bacnet.LogBuffer] = t.buffer
@@ -115,16 +133,19 @@ func NewTrendLog(instance uint32, name string, cfg TrendLogConfig) (*TrendLog, e
 	p[bacnet.TotalRecordCount] = NewUnsignedFuncProperty(func() (uint64, error) {
 		return uint64(t.buffer.total()), nil
 	}, nil)
-	p[bacnet.LoggingType] = NewEnumeratedProperty(true, uint32(cfg.LoggingType))
+	p[bacnet.LoggingType] = NewEnumeratedFuncProperty(locked(&t.mu, func() uint32 { return uint32(t.loggingType) }), nil)
 	p[bacnet.StatusFlags] = NewStatusFlagsProperty()
 	p[bacnet.EventState] = NewEnumeratedProperty(true, uint32(bacnet.EventStateNormal))
 	p[bacnet.Reliability] = &reliabilityProperty{t.ObjectBase}
-	switch cfg.LoggingType {
-	case bacnet.LoggingPolled:
+	switch {
+	case cfg.LoggingType == bacnet.LoggingPolled || cfg.LoggingType == bacnet.LoggingCOV && cfg.Object != nil:
 		p[bacnet.LogInterval] = NewUnsignedFuncProperty(locked(&t.mu, func() uint64 {
+			if t.loggingType != bacnet.LoggingPolled {
+				return 0 // 12.25.9
+			}
 			return uint64(t.interval / (10 * time.Millisecond)) //nolint:gosec // positive
 		}), t.setLogInterval)
-	case bacnet.LoggingTriggered:
+	case cfg.LoggingType == bacnet.LoggingTriggered:
 		p[bacnet.Trigger] = NewBooleanFuncProperty(func() (bool, error) { return false, nil }, t.setTrigger)
 	}
 	if cfg.Object != nil {
@@ -133,8 +154,8 @@ func NewTrendLog(instance uint32, name string, cfg TrendLogConfig) (*TrendLog, e
 			return nil, err
 		}
 		p[bacnet.LogDeviceObjectProperty] = &constructedProperty{value: ref}
-		if cfg.LoggingType == bacnet.LoggingCOV {
-			cfg.Object.base().watch(t.sourceChanged)
+		if cfg.LoggingType != bacnet.LoggingTriggered {
+			cfg.Object.base().watch(t.sourceChanged) // a polled log can become a COV one
 		}
 	}
 	return t, nil
@@ -169,23 +190,98 @@ func (t *TrendLog) SetEnable(v bool) error {
 		return NewAccessError(bacnet.ObjectError, bacnet.LogBufferFull, nil)
 	}
 	t.enable = v
-	t.haveLast = false
-	t.appendStatus(false)
+	t.update()
 	return nil
 }
 
+// setStopWhenFull sets Stop_When_Full. Setting it on a full log drops the
+// oldest record and disables the log, which is recorded (12.25.12).
 func (t *TrendLog) setStopWhenFull(v bool) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if v && !t.stopWhenFull && t.full() {
+		t.buffer.dropOldest()
+		t.enable, t.active = false, false
+		t.appendStatus(false)
+		t.update()
+	}
 	t.stopWhenFull = v
 	return nil
+}
+
+func (t *TrendLog) setStartTime(v time.Time) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.start = v
+	t.update()
+	return nil
+}
+
+func (t *TrendLog) setStopTime(v time.Time) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.end = v
+	t.update()
+	return nil
+}
+
+// inWindow reports whether at is within Start_Time and Stop_Time. t.mu is
+// held.
+func (t *TrendLog) inWindow(at time.Time) bool {
+	return (t.start.IsZero() || !at.Before(t.start)) && (t.end.IsZero() || at.Before(t.end))
+}
+
+// logging reports whether the log acquires records now, after recording a
+// change. t.mu is held.
+func (t *TrendLog) logging() bool {
+	t.refresh(t.now())
+	return t.active
+}
+
+// refresh adds a log-status record when logging starts or stops, Enable or
+// the time window having changed. t.mu is held.
+func (t *TrendLog) refresh(now time.Time) {
+	if active := t.enable && t.inWindow(now); active != t.active {
+		t.active = active
+		t.haveLast = false
+		t.appendStatus(false)
+	}
+}
+
+// update refreshes the logging state, and schedules the next refresh at the
+// next Start_Time or Stop_Time, so that crossing it is recorded when it
+// happens. t.mu is held.
+func (t *TrendLog) update() {
+	now := t.now()
+	t.refresh(now)
+	if t.window != nil {
+		t.window.Stop()
+		t.window = nil
+	}
+	if !t.enable {
+		return
+	}
+	var next time.Time
+	for _, b := range []time.Time{t.start, t.end} {
+		if b.After(now) && (next.IsZero() || b.Before(next)) {
+			next = b
+		}
+	}
+	if next.IsZero() {
+		return
+	}
+	t.window = time.AfterFunc(max(next.Sub(now), time.Millisecond), func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.update()
+	})
 }
 
 // setRecordCount empties the buffer when 0 is written, and adds a
 // log-status record telling so. Other values are refused.
 func (t *TrendLog) setRecordCount(v uint64) error {
 	if v != 0 {
-		return NewAccessError(bacnet.PropertyError, bacnet.WriteAccessDenied,
+		return NewAccessError(bacnet.PropertyError, bacnet.ValueOutOfRange,
 			fmt.Errorf("Record_Count can only be written 0"))
 	}
 	t.mu.Lock()
@@ -195,14 +291,35 @@ func (t *TrendLog) setRecordCount(v uint64) error {
 	return nil
 }
 
+// setLogInterval writes Log_Interval. With a monitored property, 0 makes a
+// polled log a COV one, and a non-zero value makes a COV log a polled one,
+// which starts polling (12.25.9).
 func (t *TrendLog) setLogInterval(centiseconds uint64) error {
-	if centiseconds == 0 || centiseconds > math.MaxUint32 {
+	if centiseconds > math.MaxUint32 {
 		return NewAccessError(bacnet.PropertyError, bacnet.ValueOutOfRange,
 			fmt.Errorf("Log_Interval %d", centiseconds))
 	}
 	t.mu.Lock()
-	t.interval = time.Duration(centiseconds) * 10 * time.Millisecond
-	t.mu.Unlock()
+	defer t.mu.Unlock()
+	switch {
+	case centiseconds == 0 && t.source == nil:
+		return NewAccessError(bacnet.PropertyError, bacnet.ValueOutOfRange,
+			errors.New("Log_Interval 0 without a monitored property"))
+	case centiseconds == 0:
+		if t.loggingType == bacnet.LoggingPolled {
+			t.loggingType = bacnet.LoggingCOV
+			t.haveLast = false
+		}
+	default:
+		t.interval = time.Duration(centiseconds) * 10 * time.Millisecond
+		if t.loggingType == bacnet.LoggingCOV {
+			t.loggingType = bacnet.LoggingPolled
+			if t.stop == nil {
+				t.stop = make(chan struct{})
+				go t.poll(t.stop)
+			}
+		}
+	}
 	select {
 	case t.reset <- struct{}{}:
 	default: // the goroutine has not seen the previous change yet
@@ -224,11 +341,11 @@ func (t *TrendLog) setTrigger(v bool) error {
 // Trigger TRUE does.
 func (t *TrendLog) Trigger() error {
 	if t.source == nil {
-		return NewAccessError(bacnet.ObjectError, bacnet.NotConfiguredForTriggeredLogging, nil)
+		return NewAccessError(bacnet.PropertyError, bacnet.NotConfiguredForTriggeredLogging, nil)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.enable {
+	if !t.logging() {
 		return ErrLogDisabled
 	}
 	_, datum, flags := t.sample()
@@ -238,14 +355,12 @@ func (t *TrendLog) Trigger() error {
 
 // Start starts acquiring records at every Log_Interval, for a polled log
 // with a monitored property; it does nothing for other logs, or if already
-// started.
+// started. A COV log switched to polled by a write of Log_Interval starts
+// by itself.
 func (t *TrendLog) Start() {
-	if t.loggingTyp != bacnet.LoggingPolled || t.source == nil {
-		return
-	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.stop != nil {
+	if t.loggingType != bacnet.LoggingPolled || t.source == nil || t.stop != nil {
 		return
 	}
 	t.stop = make(chan struct{})
@@ -265,17 +380,26 @@ func (t *TrendLog) Stop() {
 func (t *TrendLog) poll(stop chan struct{}) {
 	for {
 		t.mu.Lock()
-		timer := time.NewTimer(t.interval)
+		var tick <-chan time.Time
+		var timer *time.Timer
+		if t.loggingType == bacnet.LoggingPolled { // else wait for a switch back
+			timer = time.NewTimer(t.interval)
+			tick = timer.C
+		}
 		t.mu.Unlock()
 		select {
 		case <-stop:
-			timer.Stop()
+			if timer != nil {
+				timer.Stop()
+			}
 			return
 		case <-t.reset:
-			timer.Stop()
-		case <-timer.C:
+			if timer != nil {
+				timer.Stop()
+			}
+		case <-tick:
 			t.mu.Lock()
-			if t.enable {
+			if t.loggingType == bacnet.LoggingPolled && t.logging() {
 				_, datum, flags := t.sample()
 				t.appendLocked(t.now(), datum, flags)
 			}
@@ -293,7 +417,7 @@ func (t *TrendLog) sourceChanged(id bacnet.PropertyIdentifier) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.enable {
+	if t.loggingType != bacnet.LoggingCOV || !t.logging() {
 		return
 	}
 	value, datum, flags := t.sample()
@@ -375,7 +499,7 @@ func (t *TrendLog) sample() (value, datum, flags []byte) {
 func (t *TrendLog) Append(at time.Time, d LogDatum) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.enable {
+	if !t.logging() {
 		return ErrLogDisabled
 	}
 	t.appendLocked(at, d.choice, d.flags)
@@ -392,23 +516,23 @@ func (t *TrendLog) full() bool {
 // record telling so. t.mu is held, and the log enabled.
 func (t *TrendLog) appendLocked(at time.Time, datum, flags []byte) {
 	if t.stopWhenFull && t.full() {
-		t.enable = false
+		t.enable, t.active = false, false
 		return
 	}
 	t.buffer.append(at, logRecord(at, datum, flags))
 	if t.stopWhenFull && t.buffer.count()+1 >= t.size {
-		t.enable = false
+		t.enable, t.active = false, false
 		if !t.full() {
 			t.appendStatus(false)
 		}
 	}
 }
 
-// appendStatus adds a log-status record: log-disabled if the log is
-// disabled, buffer-purged if purged. t.mu is held.
+// appendStatus adds a log-status record: log-disabled if the log is not
+// logging, buffer-purged if purged. t.mu is held.
 func (t *TrendLog) appendStatus(purged bool) {
 	status := encoding.NewBitStringLen(3)
-	if !t.enable {
+	if !t.active {
 		status.SetBit(0) // log-disabled
 	}
 	if purged {
@@ -554,4 +678,59 @@ func (p *constructedProperty) IsWritable() bool              { return false }
 func (p *constructedProperty) MarshalValue() ([]byte, error) { return p.value, nil }
 func (p *constructedProperty) UnmarshalValue([]byte) error {
 	return NewAccessError(bacnet.PropertyError, bacnet.WriteAccessDenied, nil)
+}
+
+// unspecifiedDateTime is a BACnetDateTime whose fields are all unspecified.
+var unspecifiedDateTime = []byte{0xA4, 0xFF, 0xFF, 0xFF, 0xFF, 0xB4, 0xFF, 0xFF, 0xFF, 0xFF}
+
+// dateTimeProperty is a writable BACnetDateTime, the zero time being the
+// unspecified date and time. A value with only some fields unspecified is
+// refused.
+type dateTimeProperty struct {
+	get func() (time.Time, error)
+	set func(time.Time) error
+}
+
+func (p *dateTimeProperty) GetValue() any {
+	v, _ := p.get()
+	return v
+}
+
+func (p *dateTimeProperty) SetValue(v any) error {
+	t, ok := v.(time.Time)
+	if !ok {
+		return fmt.Errorf("wrong property value type %T", v)
+	}
+	return p.set(t)
+}
+
+func (p *dateTimeProperty) IsWritable() bool { return true }
+
+func (p *dateTimeProperty) MarshalValue() ([]byte, error) {
+	v, err := p.get()
+	if err != nil {
+		return nil, err
+	}
+	if v.IsZero() {
+		return slices.Clone(unspecifiedDateTime), nil
+	}
+	dt := encoding.NewBACnetDateTime(v.Local())
+	return dt.MarshalPrimitive()
+}
+
+func (p *dateTimeProperty) UnmarshalValue(data []byte) error {
+	if bytes.Equal(data, unspecifiedDateTime) {
+		return p.set(time.Time{})
+	}
+	var dt encoding.BACnetDateTime
+	rest, err := dt.Unmarshal(data)
+	if err != nil || len(rest) != 0 {
+		return NewAccessError(bacnet.PropertyError, bacnet.InvalidDataType, err)
+	}
+	v, ok := dt.Time(time.Local)
+	if !ok {
+		return NewAccessError(bacnet.PropertyError, bacnet.ValueOutOfRange,
+			errors.New("a date and time partly unspecified"))
+	}
+	return p.set(v)
 }

@@ -119,7 +119,7 @@ func TestTrendLogRecordCount(t *testing.T) {
 
 	rc := l.GetProperty(bacnet.RecordCount)
 	var ae *AccessError
-	if err := rc.UnmarshalValue([]byte{0x21, 0x01}); !errors.As(err, &ae) || ae.Code != bacnet.WriteAccessDenied {
+	if err := rc.UnmarshalValue([]byte{0x21, 0x01}); !errors.As(err, &ae) || ae.Class != bacnet.PropertyError || ae.Code != bacnet.ValueOutOfRange {
 		t.Errorf("Record_Count 1 written: %v", err)
 	}
 	// Writing 0 empties the buffer, but for a buffer-purged record.
@@ -245,15 +245,43 @@ func TestTrendLogPolled(t *testing.T) {
 		t.Error("records acquired after Stop")
 	}
 
+	// Log_Interval 0 makes it a COV log (12.25.9), which logs changes.
 	li := l.GetProperty(bacnet.LogInterval)
-	var ae *AccessError
-	if err := li.UnmarshalValue([]byte{0x21, 0x00}); !errors.As(err, &ae) || ae.Code != bacnet.ValueOutOfRange {
-		t.Errorf("Log_Interval 0 written: %v", err)
-	}
-	if err := li.UnmarshalValue([]byte{0x21, 0x64}); err != nil {
+	if err := li.UnmarshalValue([]byte{0x21, 0x00}); err != nil {
 		t.Fatal(err)
 	}
-	wantUnsigned(t, l, bacnet.LogInterval, 100)
+	wantUnsigned(t, l, bacnet.LoggingType, uint64(bacnet.LoggingCOV))
+	wantUnsigned(t, l, bacnet.LogInterval, 0)
+	n = l.buffer.count()
+	ai.SetPresentValue(30)
+	ai.PropertyChanged(bacnet.PresentValue)
+	if l.buffer.count() != n+1 {
+		t.Errorf("%d records after a change as a COV log, want %d", l.buffer.count(), n+1)
+	}
+
+	// A non-zero Log_Interval makes it a polled log again, which polls by
+	// itself.
+	if err := li.UnmarshalValue([]byte{0x21, 0x01}); err != nil {
+		t.Fatal(err)
+	}
+	defer l.Stop()
+	wantUnsigned(t, l, bacnet.LoggingType, uint64(bacnet.LoggingPolled))
+	wantUnsigned(t, l, bacnet.LogInterval, 1)
+	n = l.buffer.count()
+	deadline = time.Now().Add(2 * time.Second)
+	for l.buffer.count() < n+3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d records 2 s after switching back to polled, want %d", l.buffer.count(), n+3)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Without a monitored property, a polled log cannot become a COV one.
+	app := newTestLog(t, TrendLogConfig{BufferSize: 10, LoggingType: bacnet.LoggingPolled, LogInterval: time.Second})
+	var ae *AccessError
+	if err := app.GetProperty(bacnet.LogInterval).UnmarshalValue([]byte{0x21, 0x00}); !errors.As(err, &ae) || ae.Code != bacnet.ValueOutOfRange {
+		t.Errorf("Log_Interval 0 written without a monitored property: %v", err)
+	}
 }
 
 func TestTrendLogTriggered(t *testing.T) {
@@ -285,7 +313,7 @@ func TestTrendLogTriggered(t *testing.T) {
 	app := newTestLog(t, TrendLogConfig{BufferSize: 10, LoggingType: bacnet.LoggingTriggered, Enable: true})
 	var ae *AccessError
 	if err := app.GetProperty(bacnet.Trigger).UnmarshalValue([]byte{0x11}); !errors.As(err, &ae) ||
-		ae.Code != bacnet.NotConfiguredForTriggeredLogging {
+		ae.Class != bacnet.PropertyError || ae.Code != bacnet.NotConfiguredForTriggeredLogging {
 		t.Errorf("Trigger without a monitored property: %v", err)
 	}
 }
@@ -299,7 +327,7 @@ func TestTrendLogProperties(t *testing.T) {
 	for _, id := range []bacnet.PropertyIdentifier{
 		bacnet.Enable, bacnet.StopWhenFull, bacnet.BufferSize, bacnet.LogBuffer, bacnet.RecordCount,
 		bacnet.TotalRecordCount, bacnet.LoggingType, bacnet.LogInterval, bacnet.LogDeviceObjectProperty,
-		bacnet.StatusFlags, bacnet.EventState, bacnet.Reliability,
+		bacnet.StatusFlags, bacnet.EventState, bacnet.Reliability, bacnet.StartTime, bacnet.StopTime,
 	} {
 		if !slices.Contains(l.AllPropertyIdentifiers(), id) {
 			t.Errorf("no %v", id)
@@ -323,5 +351,136 @@ func TestTrendLogProperties(t *testing.T) {
 		if _, err := NewTrendLog(2, "Bad", cfg); err == nil {
 			t.Errorf("%+v accepted", cfg)
 		}
+	}
+}
+
+// Writing Stop_When_Full TRUE on a full log drops the oldest record and
+// disables the log, which is recorded (12.25.12).
+func TestTrendLogStopWhenFullWritten(t *testing.T) {
+	l := newTestLog(t, TrendLogConfig{BufferSize: 3, Enable: true})
+	for i := range 5 {
+		if err := l.Append(logT0, UnsignedDatum(uint64(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.GetProperty(bacnet.StopWhenFull).UnmarshalValue([]byte{0x11}); err != nil {
+		t.Fatal(err)
+	}
+	if l.Enabled() {
+		t.Error("still enabled")
+	}
+	got := records(l)
+	if len(got) != 3 {
+		t.Fatalf("%d records, want 3", len(got))
+	}
+	for i, want := range [][]byte{{0x49, 0x03}, {0x49, 0x04}, {0x0A, 0x05, 0x80}} { // 2 dropped
+		if d, _ := datum(t, got[i]); !bytes.Equal(d, want) {
+			t.Errorf("record %d: log-datum % x, want % x", i+1, d, want)
+		}
+	}
+	var ae *AccessError
+	if err := l.SetEnable(true); !errors.As(err, &ae) || ae.Code != bacnet.LogBufferFull {
+		t.Errorf("enabled when full: %v", err)
+	}
+}
+
+// statusRecord reports whether record is a log-status record with the
+// log-disabled flag disabled.
+func statusRecord(record []byte, disabled bool) bool {
+	status := byte(0x00)
+	if disabled {
+		status = 0x80
+	}
+	return bytes.HasSuffix(record, []byte{0x1E, 0x0A, 0x05, status, 0x1F})
+}
+
+// A log acquires records only between Start_Time and Stop_Time, and records
+// when logging starts and stops.
+func TestTrendLogTimeWindow(t *testing.T) {
+	start := time.Now().Add(150 * time.Millisecond)
+	l, err := NewTrendLog(1, "Log", TrendLogConfig{
+		BufferSize: 10, Enable: true, StartTime: start, StopTime: start.Add(150 * time.Millisecond),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(time.Now(), UnsignedDatum(1)); !errors.Is(err, ErrLogDisabled) {
+		t.Fatalf("Append before Start_Time: %v", err)
+	}
+	waitRecords := func(n int) [][]byte {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			l.mu.Lock()
+			got := records(l)
+			l.mu.Unlock()
+			if len(got) >= n {
+				return got
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%d records, want %d", len(got), n)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if got := waitRecords(1); !statusRecord(got[0], false) {
+		t.Errorf("at Start_Time: % x, want a log-status record, logging", got[0])
+	}
+	if err := l.Append(time.Now(), UnsignedDatum(2)); err != nil {
+		t.Errorf("Append between Start_Time and Stop_Time: %v", err)
+	}
+	if got := waitRecords(3); !statusRecord(got[2], true) {
+		t.Errorf("at Stop_Time: % x, want a log-status record, log-disabled", got[2])
+	}
+	if err := l.Append(time.Now(), UnsignedDatum(3)); !errors.Is(err, ErrLogDisabled) {
+		t.Errorf("Append after Stop_Time: %v", err)
+	}
+	if !l.Enabled() {
+		t.Error("Enable changed by Stop_Time")
+	}
+}
+
+func TestTrendLogStartStopTimeProperties(t *testing.T) {
+	l := newTestLog(t, TrendLogConfig{BufferSize: 10, Enable: true})
+	st := l.GetProperty(bacnet.StartTime)
+	if b, err := st.MarshalValue(); err != nil || !bytes.Equal(b, unspecifiedDateTime) {
+		t.Errorf("Start_Time = % x, %v; want unspecified", b, err)
+	}
+	t0 := logTimestamp[1 : len(logTimestamp)-1] // logT0, application-tagged
+	if err := st.UnmarshalValue(t0); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := st.MarshalValue(); !bytes.Equal(b, t0) {
+		t.Errorf("Start_Time = % x, want % x", b, t0)
+	}
+	partial := slices.Clone(t0)
+	partial[1] = 0xFF // year unspecified
+	var ae *AccessError
+	if err := st.UnmarshalValue(partial); !errors.As(err, &ae) || ae.Code != bacnet.ValueOutOfRange {
+		t.Errorf("partly unspecified: %v", err)
+	}
+	if err := st.UnmarshalValue([]byte{0x21, 0x01}); !errors.As(err, &ae) || ae.Code != bacnet.InvalidDataType {
+		t.Errorf("unsigned written: %v", err)
+	}
+
+	// Stop_Time before Start_Time disables logging, which is recorded.
+	before := []byte{0xA4, 0x7E, 0x0B, 0x1A, 0x04, 0xB4, 0x0A, 0x1E, 0x0F, 0x19} // the day before logT0
+	if err := l.GetProperty(bacnet.StopTime).UnmarshalValue(before); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(logT0, UnsignedDatum(1)); !errors.Is(err, ErrLogDisabled) {
+		t.Errorf("Append with Stop_Time before Start_Time: %v", err)
+	}
+	if got := records(l); len(got) != 1 || !statusRecord(got[0], true) {
+		t.Errorf("records % x, want one log-status record, log-disabled", got)
+	}
+	if err := st.UnmarshalValue(unspecifiedDateTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.GetProperty(bacnet.StopTime).UnmarshalValue(unspecifiedDateTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(logT0, UnsignedDatum(1)); err != nil {
+		t.Errorf("Append with Start_Time and Stop_Time unspecified: %v", err)
 	}
 }

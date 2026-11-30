@@ -41,7 +41,7 @@ Server side, by every virtual device:
 | DM-DOB-B | Who-Has / I-Have |
 | DM-DCC-B | DeviceCommunicationControl, with an optional password |
 | DM-RD-B | ReinitializeDevice, with an optional password and an application handler |
-| T-VMT-I-B (*to confirm*) | Trend Log objects (`objectmodel.TrendLog`), read with ReadRange |
+| T-VMT-I-B | Trend Log objects (`objectmodel.TrendLog`), read with ReadRange (K.4.2) |
 | AE-N-I-B | intrinsic reporting (`objectmodel.EnableIntrinsicReporting`): OUT_OF_RANGE, CHANGE_OF_STATE, CHANGE_OF_RELIABILITY; Notification Class objects; Confirmed and Unconfirmed EventNotification |
 | AE-ACK-B | AcknowledgeAlarm (`EnableEvents`) |
 | AE-INFO-B | GetEventInformation (`EnableEvents`) |
@@ -112,7 +112,7 @@ Status_Flags is set while it is not NORMAL.
 | Integer Value | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W), Units (W), COV_Increment (W) |
 | CharacterString Value | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W) |
 | Notification Class | Notification_Class, Priority (W), Ack_Required (W), Recipient_List (W) |
-| Trend Log | Enable (W), Stop_When_Full (W), Buffer_Size, Log_Buffer (ReadRange only), Record_Count (W, 0 only), Total_Record_Count, Logging_Type, Status_Flags, Event_State, Reliability; polled: Log_Interval (W); triggered: Trigger (W); monitoring a property of its device: Log_DeviceObjectProperty |
+| Trend Log | Enable (W), Start_Time (W), Stop_Time (W), Stop_When_Full (W), Buffer_Size, Log_Buffer (ReadRange only), Record_Count (W, 0 only), Total_Record_Count, Logging_Type, Status_Flags, Event_State, Reliability; polled, or COV with a monitored property: Log_Interval (W; writing 0 makes a polled log a COV one, and a non-zero value a COV log a polled one); triggered: Trigger (W); monitoring a property of its device: Log_DeviceObjectProperty |
 | Network Port | Status_Flags, Reliability, Out_Of_Service, Network_Type (VIRTUAL), Protocol_Level, Network_Number, Network_Number_Quality, MAC_Address, APDU_Length, Link_Speed, Changes_Pending |
 
 Each virtual device has one Network Port (instance 1, Network_Type VIRTUAL).
@@ -156,11 +156,9 @@ To fix or to state in a product's PICS:
    recipients added with AddListElement. Objects without intrinsic
    reporting keep Event_State NORMAL. AcknowledgeAlarm cannot be refused
    for lack of authorization (SERVICES / SERVICE_REQUEST_DENIED).
-2. A Trend Log monitors a property of its own device only, and has no
-   Start_Time / Stop_Time, Align_Intervals, Client_COV_Increment or
-   time-change records. *To confirm against 12.25*: the log-status record
-   reserved when a log that stops when full fills up, the error of writing
-   Enable TRUE to a full one (OBJECT / LOG_BUFFER_FULL here), of writing a
-   non-zero Record_Count (PROPERTY / WRITE_ACCESS_DENIED), and of writing
-   Trigger without a monitored property (OBJECT /
-   NOT_CONFIGURED_FOR_TRIGGERED_LOGGING).
+2. A Trend Log monitors a property of its own device only (no
+   T-VMT-E-B), and has no clock-aligned logging (Align_Intervals,
+   Interval_Offset), Client_COV_Increment or COV_Resubscription_Interval,
+   which 12.25 leaves optional. Writing a non-zero Record_Count returns
+   PROPERTY / VALUE_OUT_OF_RANGE, 12.25 naming no error. Time-change records
+   do not apply: the device never sets its clock (no DM-TS-B or DM-UTC-B).
