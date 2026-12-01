@@ -121,6 +121,10 @@ A Present_Value can be backed by the application (`FuncProperty`): a field
 device that cannot be reached sets Reliability to COMMUNICATION_FAILURE and
 the FAULT flag.
 
+Writes to slow or sleeping non-BACnet devices (H.2.1.1, H.2.1.5): with
+`FuncProperty.WithWriteBehind`, a write is acknowledged at once, read back,
+and passed to the device later (`Device.FlushWrites`).
+
 Offline non-BACnet devices (H.2.2.1): a request that fails because the field
 device cannot be reached gets no answer, and a device the application marks
 offline (`VirtualDevice.SetOnline`) answers no request and sends no I-Am or

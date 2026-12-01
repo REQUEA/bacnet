@@ -1,6 +1,7 @@
 package objectmodel
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -140,6 +141,31 @@ func (d *Device) Objects() []Object {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return slices.Clone(d.objects)
+}
+
+// writeFlusher is a property that can keep client writes for later: a
+// FuncProperty with WithWriteBehind.
+type writeFlusher interface {
+	flushWrite() error
+}
+
+// FlushWrites passes the pending client writes of the device's objects to
+// their setters (FuncProperty.WithWriteBehind and Flush), for example when
+// the sleeping field device the device represents wakes up. It returns the
+// errors of the setters, joined; the writes that failed to reach the field
+// device stay pending.
+func (d *Device) FlushWrites() error {
+	var errs []error
+	for _, obj := range d.Objects() {
+		for _, id := range obj.AllPropertyIdentifiers() {
+			if f, ok := obj.GetProperty(id).(writeFlusher); ok {
+				if err := f.flushWrite(); err != nil {
+					errs = append(errs, fmt.Errorf("%v %v: %w", objectID(obj), id, err))
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // objectID returns the Object_Identifier of obj, or nil if it has none.
