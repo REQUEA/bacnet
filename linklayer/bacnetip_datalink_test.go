@@ -3,6 +3,7 @@ package linklayer
 import (
 	"bytes"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -40,8 +41,11 @@ func sendUnicast(t *testing.T, port int, npdu []byte) {
 	}
 }
 
-// A datagram that reaches the socket before Start is dropped, not a crash of
-// the receiving goroutine, and what comes after is received.
+// A datagram that reaches the socket before Start does not crash the
+// receiving goroutine, and what comes after is received. Whether the early
+// datagram is delivered depends on the system: macOS returns it without the
+// destination address, and it is dropped; Linux builds the control message
+// when the datagram is read, so it is delivered.
 func TestBACnetIPDatalinkDatagramBeforeStart(t *testing.T) {
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -68,14 +72,23 @@ func TestBACnetIPDatalinkDatagramBeforeStart(t *testing.T) {
 	late := []byte{0x01, 0x00, 0xBB}
 	sendUnicast(t, port, late)
 
-	select {
-	case <-h.got:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the datagram sent after Start was not received")
+	received := func() [][]byte {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return slices.Clone(h.npdus)
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if len(h.npdus) != 1 || !bytes.Equal(h.npdus[0], late) {
-		t.Errorf("NPDUs handed up = %x, want only %x", h.npdus, late)
+	deadline := time.After(2 * time.Second)
+	for !slices.ContainsFunc(received(), func(b []byte) bool { return bytes.Equal(b, late) }) {
+		select {
+		case <-h.got:
+		case <-deadline:
+			t.Fatalf("the datagram sent after Start was not received; NPDUs handed up = %x", received())
+		}
+	}
+	got := received()
+	dropped := len(got) == 1
+	delivered := len(got) == 2 && bytes.Equal(got[0], early)
+	if !dropped && !delivered {
+		t.Errorf("NPDUs handed up = %x, want %x, with or without %x before it", got, late, early)
 	}
 }
