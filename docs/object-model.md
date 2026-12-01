@@ -231,7 +231,7 @@ client. Wrapped errors are found with `errors.As`, so
 `fmt.Errorf("...: %w", accessErr)` works too.
 
 ```go
-return objectmodel.NewAccessError(bacnet.CommunicationError, bacnet.Timeout, err)
+return objectmodel.NewAccessError(bacnet.PropertyError, bacnet.ValueOutOfRange, err)
 ```
 
 | Situation | Error sent |
@@ -241,19 +241,27 @@ return objectmodel.NewAccessError(bacnet.CommunicationError, bacnet.Timeout, err
 | Write to a read-only property | `property/write-access-denied` |
 | Written value of the wrong type | `property/invalid-data-type` |
 | Getter or setter returns an `*AccessError` | its class and code |
-| Getter or setter returns another error | `device/operational-problem` |
+| Getter or setter returns another error | `device/operational-problem`; on a virtual device, no answer |
 
 Common choices for a gateway:
 
 | Case | Class / code |
 |---|---|
 | Value outside the accepted range | `PropertyError` / `ValueOutOfRange` |
-| Field device does not answer | `CommunicationError` / `Timeout` |
+| Field device does not answer | a plain error, not an `AccessError` (see below) |
 | Field device answers with an error | `DeviceError` / `OperationalProblem` |
 | Value cannot be written in the current state | `PropertyError` / `WriteAccessDenied` |
 
 In ReadPropertyMultiple, a getter error is reported for that property only;
 the other properties of the request are still returned.
+
+An error other than an `AccessError` means that the field device could not be
+reached (`objectmodel.IsCommunicationFailure` is true for the error sent): the
+object's Reliability becomes COMMUNICATION_FAILURE, and reads return the last
+value read. A virtual device of the `gateway` package does not answer a
+request that fails that way, ReadPropertyMultiple included, as ASHRAE 135
+H.2.2.1 requires: to the client, the device looks offline. An `AccessError`
+is the application's answer and is always sent.
 
 ## Defining your own object types
 

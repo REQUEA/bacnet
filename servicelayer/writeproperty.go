@@ -49,6 +49,9 @@ func (s *WritePropertyService) HandleConfServIndication(indication *applicationl
 		return
 	}
 	if err := writeValue(prop, req.propertyValue.Value(), req.propertyArrayIndex, req.priority); err != nil {
+		if s.serviceHandler.dropOnCommunicationFailure(indication, err) {
+			return
+		}
 		logger.Error("could not write property value: ", err)
 		sendErr(objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.InvalidDataType))
 		return

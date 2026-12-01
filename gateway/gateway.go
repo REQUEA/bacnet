@@ -438,6 +438,9 @@ type VirtualDeviceConfig struct {
 	// a device whose objects have intrinsic reporting
 	// (objectmodel.EnableIntrinsicReporting).
 	EnableEvents bool
+	// Offline adds the device offline, for a non-BACnet device not reached
+	// yet: see VirtualDevice.SetOnline.
+	Offline bool
 }
 
 // AddDevice creates a virtual device on this network. If the gateway is
@@ -522,6 +525,8 @@ func (vn *VirtualNetwork) addDevice(cfg VirtualDeviceConfig, instance uint32, ma
 		}
 	}
 	sh := servicelayer.NewServiceHandler(ae, db)
+	sh.SetSilentOnCommunicationFailure(true)
+	sh.SetOffline(cfg.Offline)
 	if cfg.EnableCOV {
 		sh.RegisterCOVServices()
 	}
@@ -664,11 +669,35 @@ func (d *VirtualDevice) Services() *servicelayer.ServiceHandler { return d.sh }
 // ApplicationEntity returns the device's application entity.
 func (d *VirtualDevice) ApplicationEntity() *applicationlayer.ApplicationEntity { return d.ae }
 
+// SetOnline sets whether the non-BACnet device that d represents can be
+// reached, as the application determines it. An offline device stays silent
+// (ASHRAE 135 H.2.2.1): it answers no request, not even with an error, and
+// sends no I-Am or I-Have, so that clients see it as offline. When it comes
+// back online on a started gateway, it announces itself with I-Am.
+//
+// Whatever the state, a request that fails because a function-backed
+// property cannot reach the field device (objectmodel.FuncProperty) gets no
+// answer either.
+func (d *VirtualDevice) SetOnline(online bool) {
+	if d.sh.SetOffline(!online) && online && d.network.gateway.isStarted() {
+		d.sendIAm()
+	}
+}
+
+// Online reports whether the device is online (SetOnline).
+func (d *VirtualDevice) Online() bool { return !d.sh.Offline() }
+
 // announce puts the device in service: from now on, changes to its database
-// increase Database_Revision. Then it sends I-Am.
+// increase Database_Revision. Then it sends I-Am, if it is online.
 func (d *VirtualDevice) announce() {
 	d.device.EnableDatabaseRevisionTracking()
-	if err := d.sh.IAmBroadcast(); err != nil {
+	if d.Online() {
+		d.sendIAm()
+	}
+}
+
+func (d *VirtualDevice) sendIAm() {
+	if err := d.sh.IAmBroadcast(); err != nil && !errors.Is(err, servicelayer.ErrOffline) {
 		logger.Error("gateway: I-Am for device ", d.instance, " failed: ", err)
 	}
 }

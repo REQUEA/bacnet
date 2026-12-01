@@ -187,8 +187,11 @@ func (s *WritePropertyMultipleService) HandleConfServIndication(indication *appl
 	for _, spec := range req.WriteAccessSpecs {
 		src, _ := s.serviceHandler.resolveObject(spec.ObjectIdentifier.ObjType(), spec.ObjectIdentifier.Instance())
 		for _, pv := range spec.ListOfProperties {
-			class, code, failed := s.write(src, pv)
-			if failed {
+			if err := s.write(src, pv); err != nil {
+				if s.serviceHandler.dropOnCommunicationFailure(indication, err) {
+					return
+				}
+				class, code := objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.InvalidDataType)
 				s.sendError(indication, class, code, &spec.ObjectIdentifier, pv)
 				return
 			}
@@ -205,29 +208,26 @@ func (s *WritePropertyMultipleService) HandleConfServIndication(indication *appl
 }
 
 // write makes one write of a WritePropertyMultiple to src, nil if the object
-// does not exist. It returns the error class and code, and true, if the
-// write failed.
-func (s *WritePropertyMultipleService) write(
-	src propertySource, pv WritePropertyValue,
-) (bacnet.ErrorClass, bacnet.ErrorCode, bool) {
+// does not exist. It returns the error if the write failed: an AccessError,
+// or an error reported as PropertyError/InvalidDataType.
+func (s *WritePropertyMultipleService) write(src propertySource, pv WritePropertyValue) error {
 	if src == nil {
-		return bacnet.ObjectError, bacnet.UnknownObject, true
+		return objectmodel.NewAccessError(bacnet.ObjectError, bacnet.UnknownObject, nil)
 	}
 	propID := bacnet.PropertyIdentifier(pv.PropertyIdentifier.Value())
 	prop := src.GetProperty(propID)
 	if prop == nil {
-		return bacnet.PropertyError, bacnet.UnknownProperty, true
+		return objectmodel.NewAccessError(bacnet.PropertyError, bacnet.UnknownProperty, nil)
 	}
 	if !prop.IsWritable() {
-		return bacnet.PropertyError, bacnet.WriteAccessDenied, true
+		return objectmodel.NewAccessError(bacnet.PropertyError, bacnet.WriteAccessDenied, nil)
 	}
 	if err := writeValue(prop, pv.Value.Value(), pv.PropertyArrayIndex, pv.Priority); err != nil {
 		logger.Error("could not write property value: ", err)
-		class, code := objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.InvalidDataType)
-		return class, code, true
+		return err
 	}
 	s.serviceHandler.notifyWrite(src, propID)
-	return 0, 0, false
+	return nil
 }
 
 // sendError sends a WritePropertyMultiple-Error: the error, and the first

@@ -86,6 +86,9 @@ func (s *ReadPropertyService) HandleConfServIndication(indication *applicationla
 		var err error
 		valBytes, err = prop.MarshalValue()
 		if err != nil {
+			if s.serviceHandler.dropOnCommunicationFailure(indication, err) {
+				return
+			}
 			logger.Error("could not read property value: ", err)
 			class, code := objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.DatatypeNotSupported)
 			if sendErr := s.serviceHandler.applicationEntity.SendErrorResponse(
