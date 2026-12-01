@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/logger"
@@ -32,6 +33,9 @@ const (
 	DefaultVirtualMaxPDULength uint = 1476
 	// DefaultVirtualQueueLength is the per-port receive queue capacity.
 	DefaultVirtualQueueLength = 64
+	// DefaultVirtualSendTimeout is how long a unicast waits for room in the
+	// receiver's queue.
+	DefaultVirtualSendTimeout = 200 * time.Millisecond
 )
 
 var (
@@ -62,6 +66,12 @@ type VirtualNetworkConfig struct {
 	MACLength    int  // length of every station MAC on this network, 1..6
 	MaxPDULength uint // largest APDU the network carries; the router rejects longer ones
 	QueueLength  int  // receive queue capacity per port
+	// SendTimeout is how long a unicast waits for room in a full receive
+	// queue before it fails with ErrVirtualQueueFull. The network is in
+	// memory: a full queue means a receiver busy for a moment, as the
+	// router's port is when all the devices answer at once, not a lost
+	// frame. Default DefaultVirtualSendTimeout; negative fails at once.
+	SendTimeout time.Duration
 }
 
 // VirtualNetwork is an in-memory network segment connecting VirtualPorts.
@@ -69,6 +79,7 @@ type VirtualNetwork struct {
 	macLength    int
 	maxPDULength uint
 	queueLength  int
+	sendTimeout  time.Duration
 
 	mu     sync.RWMutex
 	ports  map[string]*VirtualPort
@@ -89,10 +100,17 @@ func NewVirtualNetwork(cfg VirtualNetworkConfig) (*VirtualNetwork, error) {
 	if cfg.QueueLength <= 0 {
 		cfg.QueueLength = DefaultVirtualQueueLength
 	}
+	switch {
+	case cfg.SendTimeout == 0:
+		cfg.SendTimeout = DefaultVirtualSendTimeout
+	case cfg.SendTimeout < 0:
+		cfg.SendTimeout = 0
+	}
 	return &VirtualNetwork{
 		macLength:    cfg.MACLength,
 		maxPDULength: cfg.MaxPDULength,
 		queueLength:  cfg.QueueLength,
+		sendTimeout:  cfg.SendTimeout,
 		ports:        make(map[string]*VirtualPort),
 	}, nil
 }
@@ -171,30 +189,35 @@ func (n *VirtualNetwork) Close() {
 }
 
 // send delivers data from src to dest (broadcast when dest is empty).
-// Unknown destinations are dropped silently, as on a physical datalink.
+// Unknown destinations are dropped silently, as on a physical datalink. A
+// unicast waits up to the send timeout for room in the receiver's queue,
+// without holding the network's lock; a broadcast never waits, and a
+// receiver whose queue is full misses it.
 func (n *VirtualNetwork) send(src *VirtualPort, data []byte, dest []byte) error {
 	n.mu.RLock()
-	defer n.mu.RUnlock()
 	if n.ports[string(src.mac)] != src {
+		n.mu.RUnlock()
 		return ErrVirtualPortClosed
 	}
 	if len(dest) == 0 {
+		defer n.mu.RUnlock()
 		for _, p := range n.ports {
 			if p == src {
 				continue
 			}
-			if err := p.enqueue(src.mac, VirtualMAC{}, data); err != nil {
+			if err := p.enqueue(src.mac, VirtualMAC{}, data, 0); err != nil {
 				logger.Error("virtual datalink: broadcast from ", src.mac, " to ", p.mac, " dropped: ", err)
 			}
 		}
 		return nil
 	}
 	p, ok := n.ports[string(dest)]
+	n.mu.RUnlock()
 	if !ok || p == src {
 		logger.Trace("virtual datalink: no station ", VirtualMAC(dest), ", dropping frame")
 		return nil
 	}
-	return p.enqueue(src.mac, p.mac, data)
+	return p.enqueue(src.mac, p.mac, data, n.sendTimeout)
 }
 
 type virtualFrame struct {
@@ -247,13 +270,15 @@ func (p *VirtualPort) MaxPDULength() uint       { return p.network.maxPDULength 
 func (p *VirtualPort) NetworkType() bacnet.NetworkType { return bacnet.NetworkTypeVirtual }
 
 // Send transmits data to destMAC, or to every other station when destMAC is
-// empty. It never blocks: a full receive queue on the destination returns
-// ErrVirtualQueueFull for a unicast and is logged for a broadcast.
+// empty. A unicast to a full receive queue waits for room up to the
+// network's send timeout, then returns ErrVirtualQueueFull; a broadcast
+// never waits, and a full queue is logged.
 func (p *VirtualPort) Send(data []byte, destMAC []byte) error {
 	return p.network.send(p, data, destMAC)
 }
 
-func (p *VirtualPort) enqueue(sadr, dadr VirtualMAC, data []byte) error {
+// enqueue queues a frame for p, waiting up to wait for room.
+func (p *VirtualPort) enqueue(sadr, dadr VirtualMAC, data []byte, wait time.Duration) error {
 	select {
 	case <-p.done:
 		return ErrVirtualPortClosed
@@ -266,6 +291,18 @@ func (p *VirtualPort) enqueue(sadr, dadr VirtualMAC, data []byte) error {
 	case p.frames <- f:
 		return nil
 	default:
+	}
+	if wait <= 0 {
+		return ErrVirtualQueueFull
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case p.frames <- f:
+		return nil
+	case <-p.done:
+		return ErrVirtualPortClosed
+	case <-timer.C:
 		return ErrVirtualQueueFull
 	}
 }

@@ -90,7 +90,11 @@ and the FAULT flag (H.2.3.2).
 - BACnet/SC (Annex AB): node with hub connection, failover hub and direct
   connections; hub function.
 - Virtual networks (Annex H): in-memory, MAC length 1 to 6 octets (default 3,
-  the device instance), maximum APDU 1476 octets by default.
+  the device instance), maximum APDU 1476 octets by default. A station whose
+  receive queue is full makes a unicast wait for room (200 ms by default,
+  `VirtualNetworkConfig.SendTimeout`) rather than drop it, so that the
+  answers of many devices at once are not lost (H.2.2.3): 1,500 simultaneous
+  requests to 50 devices, or 400 to one, are all answered.
 
 ## Networking options
 
