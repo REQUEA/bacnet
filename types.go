@@ -677,6 +677,36 @@ const (
 	ReliabilityCommunicationFailure ReliabilityValue = 12
 )
 
+// NodeTypeValue is the BACnetNodeType of the Node_Type property of a
+// Structured View, and of its Subordinate_Node_Types: a general
+// classification of a node of a hierarchy (ASHRAE 135, 12.29.5).
+type NodeTypeValue uint32
+
+const (
+	NodeTypeUnknown        NodeTypeValue = 0
+	NodeTypeSystem         NodeTypeValue = 1
+	NodeTypeNetwork        NodeTypeValue = 2
+	NodeTypeDevice         NodeTypeValue = 3
+	NodeTypeOrganizational NodeTypeValue = 4
+	NodeTypeArea           NodeTypeValue = 5
+	NodeTypeEquipment      NodeTypeValue = 6
+	NodeTypePoint          NodeTypeValue = 7
+	NodeTypeCollection     NodeTypeValue = 8
+	NodeTypeProperty       NodeTypeValue = 9
+	NodeTypeFunctional     NodeTypeValue = 10
+	NodeTypeOther          NodeTypeValue = 11
+	NodeTypeSubsystem      NodeTypeValue = 12
+	NodeTypeBuilding       NodeTypeValue = 13
+	NodeTypeFloor          NodeTypeValue = 14
+	NodeTypeSection        NodeTypeValue = 15
+	NodeTypeModule         NodeTypeValue = 16
+	NodeTypeTree           NodeTypeValue = 17
+	NodeTypeMember         NodeTypeValue = 18
+	NodeTypeProtocol       NodeTypeValue = 19
+	NodeTypeRoom           NodeTypeValue = 20
+	NodeTypeZone           NodeTypeValue = 21
+)
+
 // NetworkType is the value of the Network_Type property of a Network_Port.
 type NetworkType uint32
 

@@ -91,6 +91,7 @@ See `main/complex_device` for a complete BACnet/IP device.
 | `NewIntegerValueObject(instance, name, initial, units)` | Integer Value | Present_Value (INTEGER), Status_Flags, Event_State, Out_Of_Service, Units |
 | `NewCharacterStringValueObject(instance, name, initial)` | CharacterString Value | Present_Value (CharacterString), Status_Flags, Event_State, Out_Of_Service |
 | `NewRangeListObject(type, instance, name)` | any (e.g. Trend Log) | Log_Buffer, readable with ReadRange |
+| `NewStructuredViewObject(instance, name, nodeType, subordinates...)` | Structured View | Node_Type, Subordinate_List, Subordinate_Annotations, Subordinate_Node_Types; Node_Subtype with `SetNodeSubtype` |
 | `NewNetworkPortObject(instance, name, cfg)` | Network Port | Status_Flags, Reliability, Out_Of_Service, Network_Type, Protocol_Level, Changes_Pending, Network_Number, Network_Number_Quality, MAC_Address, APDU_Length, Link_Speed |
 
 Every object has Object_Identifier, Object_Name, Object_Type and Property_List.
@@ -109,6 +110,19 @@ Typed accessors:
 `SetStatusFlag` takes `bacnet.StatusFlagInAlarm`, `StatusFlagFault`,
 `StatusFlagOverridden` or `StatusFlagOutOfService`, and sets or clears that bit.
 `StatusFlag` reports whether it is set.
+
+A Structured View organizes objects in a hierarchy (ASHRAE 135, 12.29), for
+example the points of a gateway's own device by equipment (H.2.3.1).
+`SubordinateOf(obj, annotation)` references an object of the same device; a
+`Subordinate` with a `Device` references one in another device, and a
+Structured View as subordinate makes a deeper level. The application sets the
+members with `SetSubordinates`; clients cannot change them.
+
+```go
+boiler, err := objectmodel.NewStructuredViewObject(1, "Boiler", bacnet.NodeTypeEquipment,
+    objectmodel.SubordinateOf(flowTemp, "flow temperature"),
+    objectmodel.SubordinateOf(pressure, "pressure"))
+```
 
 Network Port properties are read-only: the network configuration cannot be
 changed through BACnet. The `gateway` package creates them for virtual devices
