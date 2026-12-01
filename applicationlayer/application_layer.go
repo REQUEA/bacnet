@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/REQUEA/bacnet"
@@ -124,6 +125,15 @@ type ApplicationEntity struct {
 	remoteDeviceCache       *objectmodel.RemoteDeviceCache
 	clientInvokeIDMutex     sync.Mutex
 	clientInvokeID          uint
+	ignoreRequests          atomic.Bool
+}
+
+// SetIgnoreRequests makes the entity drop the confirmed requests it receives,
+// their segments included, without any answer: no Segment-ACK, no Abort at
+// the end of APDU_Timeout. The requests already received are executed and
+// answered, and the entity's own client transactions go on.
+func (ae *ApplicationEntity) SetIgnoreRequests(ignore bool) {
+	ae.ignoreRequests.Store(ignore)
 }
 
 // Compile-time check: ApplicationEntity must implement networklayer.APDUHandler.
@@ -580,6 +590,10 @@ func (h *ConfirmedServiceRequestHeader) Marshal() ([]byte, error) {
 }
 
 func (ae *ApplicationEntity) handleConfirmedServiceRequestPDU(indication *networklayer.NPDUIndication) error {
+	if ae.ignoreRequests.Load() {
+		logger.Trace("confirmed request from ", indication.Source, " ignored")
+		return nil
+	}
 	if indication.Dest.Mac.IsBroadcast() || indication.Dest.Network == bacnet.BroadcastDNET {
 		// Drop
 		// TODO: Log?

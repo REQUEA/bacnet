@@ -25,6 +25,9 @@ func (s *ReadPropertyMultipleService) HandleConfServIndication(indication *appli
 	}
 	ackBytes, err := s.serviceHandler.marshalRPMAck(req.AccessSpecs)
 	if err != nil {
+		if s.serviceHandler.dropOnCommunicationFailure(indication, err) {
+			return
+		}
 		logger.Error("could not marshal ReadPropertyMultiple ACK: ", err)
 		if sendErr := s.serviceHandler.applicationEntity.SendErrorResponse(
 			indication.InvokeID, indication.Source,
@@ -157,7 +160,20 @@ func (r *ReadPropertyMultipleRequest) Unmarshal(buf []byte) ([]byte, error) {
 
 // marshalRPMAck marshals a ReadPropertyMultiple-ACK from a list of ReadAccessSpecs.
 // For each spec, it reads each requested property from the local device and encodes the result.
+// A property that cannot be read is reported in the ACK, except a
+// communication failure on a handler silent on those: marshalRPMAck then
+// returns that failure.
 func (sh *ServiceHandler) marshalRPMAck(specs []ReadAccessSpec) ([]byte, error) {
+	silent := sh.silentOnCommunicationFailure.Load()
+	appendResult := func(result []byte, src propertySource, id bacnet.PropertyIdentifier,
+		arrayIndex encoding.Optional[*encoding.Unsigned],
+	) ([]byte, error) {
+		b, err := marshalOnePropertyResult(src, id, arrayIndex)
+		if silent && objectmodel.IsCommunicationFailure(err) {
+			return nil, err
+		}
+		return append(result, b...), nil
+	}
 	var result []byte
 	for _, spec := range specs {
 		src, _ := sh.resolveObject(spec.ObjectIdentifier.ObjType(), spec.ObjectIdentifier.Instance())
@@ -182,12 +198,16 @@ func (sh *ServiceHandler) marshalRPMAck(specs []ReadAccessSpec) ([]byte, error) 
 					continue
 				}
 				for _, id := range src.AllPropertyIdentifiers() {
-					result = append(result, marshalOnePropertyResult(src, id, ref.PropertyArrayIndex)...)
+					if result, err = appendResult(result, src, id, ref.PropertyArrayIndex); err != nil {
+						return nil, err
+					}
 				}
 				continue
 			}
 
-			result = append(result, marshalOnePropertyResult(src, propID, ref.PropertyArrayIndex)...)
+			if result, err = appendResult(result, src, propID, ref.PropertyArrayIndex); err != nil {
+				return nil, err
+			}
 		}
 
 		// listOfResults [1]: closing tag
@@ -198,11 +218,12 @@ func (sh *ServiceHandler) marshalRPMAck(specs []ReadAccessSpec) ([]byte, error) 
 
 // marshalOnePropertyResult encodes a single property result entry (propertyIdentifier [2],
 // optional propertyArrayIndex [3], then propertyValue [4] or propertyAccessError [5]).
+// With a propertyAccessError caused by an error, it also returns that error.
 func marshalOnePropertyResult(
 	src propertySource,
 	propID bacnet.PropertyIdentifier,
 	arrayIndex encoding.Optional[*encoding.Unsigned],
-) []byte {
+) ([]byte, error) {
 	var result []byte
 
 	// propertyIdentifier [2]
@@ -210,7 +231,7 @@ func marshalOnePropertyResult(
 	propIDEnc.SetValue(uint32(propID))
 	propIDBytes, err := propIDEnc.MarshalTagged(2)
 	if err != nil {
-		return marshalPropertyError(bacnet.PropertyError, bacnet.DatatypeNotSupported)
+		return marshalPropertyError(bacnet.PropertyError, bacnet.DatatypeNotSupported), err
 	}
 	result = append(result, propIDBytes...)
 
@@ -218,18 +239,18 @@ func marshalOnePropertyResult(
 	if arrayIndex.Present() {
 		idxBytes, err := arrayIndex.Get().MarshalTagged(3)
 		if err != nil {
-			return append(result, marshalPropertyError(bacnet.PropertyError, bacnet.DatatypeNotSupported)...)
+			return append(result, marshalPropertyError(bacnet.PropertyError, bacnet.DatatypeNotSupported)...), err
 		}
 		result = append(result, idxBytes...)
 	}
 
 	if src == nil {
-		return append(result, marshalPropertyError(bacnet.ObjectError, bacnet.UnknownObject)...)
+		return append(result, marshalPropertyError(bacnet.ObjectError, bacnet.UnknownObject)...), nil
 	}
 
 	prop := src.GetProperty(propID)
 	if prop == nil {
-		return append(result, marshalPropertyError(bacnet.PropertyError, bacnet.UnknownProperty)...)
+		return append(result, marshalPropertyError(bacnet.PropertyError, bacnet.UnknownProperty)...), nil
 	}
 
 	var valBytes []byte
@@ -237,21 +258,21 @@ func marshalOnePropertyResult(
 		idx := uint(arrayIndex.Get().Value())
 		arrayProp, ok := prop.(objectmodel.ArrayProperty)
 		if !ok {
-			return append(result, marshalPropertyError(bacnet.PropertyError, bacnet.PropertyIsNotAnArray)...)
+			return append(result, marshalPropertyError(bacnet.PropertyError, bacnet.PropertyIsNotAnArray)...), nil
 		}
 		elem, err := arrayProp.GetAt(idx)
 		if err != nil {
-			return append(result, marshalPropertyError(bacnet.PropertyError, bacnet.InvalidArrayIndex)...)
+			return append(result, marshalPropertyError(bacnet.PropertyError, bacnet.InvalidArrayIndex)...), err
 		}
 		valBytes, err = elem.MarshalPrimitive()
 		if err != nil {
-			return append(result, marshalPropertyError(bacnet.PropertyError, bacnet.DatatypeNotSupported)...)
+			return append(result, marshalPropertyError(bacnet.PropertyError, bacnet.DatatypeNotSupported)...), err
 		}
 	} else {
 		valBytes, err = prop.MarshalValue()
 		if err != nil {
 			return append(result, marshalPropertyError(
-				objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.DatatypeNotSupported))...)
+				objectmodel.ErrorClassAndCode(err, bacnet.PropertyError, bacnet.DatatypeNotSupported))...), err
 		}
 	}
 
@@ -259,7 +280,7 @@ func marshalOnePropertyResult(
 	result = append(result, openingTag(4))
 	result = append(result, valBytes...)
 	result = append(result, closingTag(4))
-	return result
+	return result, nil
 }
 
 // marshalPropertyError encodes a propertyAccessError [5] result element.

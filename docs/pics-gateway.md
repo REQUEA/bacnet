@@ -95,7 +95,9 @@ described in the virtual devices PICS.
   removed while running.
 - Annex H virtual networks and devices; device instances unique within the
   gateway and, with `Gateway.SetProbe`, checked on the internetwork, like the
-  virtual network numbers.
+  virtual network numbers. Virtual devices of offline non-BACnet devices stay
+  silent (H.2.2.1); the router device answers with the cached value or an
+  error.
 - Network messages: Who-Is-Router-To-Network, I-Am-Router-To-Network,
   Reject-Message-To-Network (reasons 1 to 4 sent),
   Router-Busy-To-Network / Router-Available-To-Network (sent and received),

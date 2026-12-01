@@ -3,6 +3,7 @@ package servicelayer
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/REQUEA/bacnet"
@@ -27,6 +28,9 @@ type ServiceHandler struct {
 	covNotifyCallback   func(COVNotificationRequest)
 	dm                  deviceManagement
 	ihave               ihaveState
+
+	offline                      atomic.Bool
+	silentOnCommunicationFailure atomic.Bool
 }
 
 // NewServiceHandler creates a ServiceHandler for the given ObjectDatabase and wires it into the ApplicationEntity.
@@ -152,6 +156,10 @@ func (sh *ServiceHandler) HandleUnconfServIndication(
 	serviceChoice bacnet.BACnetUnconfirmedServiceChoice,
 ) {
 	logger.Tracef("recv unconfirmed-service-request service=%v from %s", serviceChoice, indication.Source)
+	if sh.Offline() && ignoredWhileOffline(serviceChoice) {
+		logger.Trace("offline: request ignored")
+		return
+	}
 	if sh.CommunicationState() == bacnet.CommunicationDisable {
 		logger.Trace("communication disabled: request ignored")
 		return
@@ -323,8 +331,11 @@ func (sh *ServiceHandler) WhoIs(lowLimit, highLimit *uint32) error {
 
 // IAmBroadcast sends an IAm broadcast for all local devices. It returns
 // ErrCommunicationDisabled, and sends nothing, while DeviceCommunicationControl
-// disables initiation.
+// disables initiation, and ErrOffline while the handler is offline.
 func (sh *ServiceHandler) IAmBroadcast() error {
+	if sh.Offline() {
+		return ErrOffline
+	}
 	if err := sh.mayInitiate(); err != nil {
 		return err
 	}

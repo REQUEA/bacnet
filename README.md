@@ -119,6 +119,11 @@ vd.Services().CheckAndNotifyCOV(ai, bacnet.PresentValue)
   or renamed, once the device is in service. Save it with
   `Device.SetDatabaseRevisionHandler` (see the
   [object model documentation](docs/object-model.md#database_revision)).
+- When the application finds that the non-BACnet device behind a virtual
+  device is offline, it calls `vd.SetOnline(false)`: the device then answers
+  nothing, not even with an error, and sends no I-Am or I-Have (ASHRAE 135
+  H.2.2.1). `vd.SetOnline(true)` puts it back and sends its I-Am.
+  `VirtualDeviceConfig.Offline` adds a device offline, for one not reached yet.
 - Clients must use a **global** (or directed) Who-Is to discover virtual
   devices. A local broadcast Who-Is on the BACnet/IP network is, correctly,
   not forwarded by the router to the virtual network.
@@ -141,8 +146,10 @@ err := sp.SetProperty(bacnet.PresentValue, objectmodel.NewRealFuncProperty(
 - Getters and setters run on the service handler goroutines, possibly
   concurrently, and must return within the client's APDU timeout. For a slow
   field network, return a cached value refreshed elsewhere.
-- An error from a getter or setter is reported to the client as
-  `device/operational-problem`. Return an `*objectmodel.AccessError` to choose
+- An error from a getter or setter means that the field device could not be
+  reached: it sets the object's Reliability to COMMUNICATION_FAILURE and is
+  reported to the client as `device/operational-problem`, except by a virtual
+  device, which does not answer (ASHRAE 135 H.2.2.1). Return an `*objectmodel.AccessError` to choose
   the error class and code, e.g.
   `objectmodel.NewAccessError(bacnet.PropertyError, bacnet.ValueOutOfRange, err)`.
 - A value of the wrong data type is rejected with `property/invalid-data-type`

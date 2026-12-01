@@ -26,10 +26,12 @@ import (
 // so that clients see a value flagged as faulty rather than an error; a read
 // fails only if the getter never succeeded. Writes still fail.
 //
-// Errors are reported to the client as DeviceError/OperationalProblem. A
-// getter or setter returns an *AccessError to choose the class and code
-// instead; such an error is the application's answer, not a communication
-// failure, and leaves Reliability unchanged.
+// Errors are reported to the client as DeviceError/OperationalProblem
+// (IsCommunicationFailure is true for them), except by virtual devices, which
+// do not answer the request (gateway package). A getter or setter returns an
+// *AccessError to choose the class and code instead; such an error is the
+// application's answer, not a communication failure, and leaves Reliability
+// unchanged.
 //
 // Use the typed constructors (NewRealFuncProperty, ...).
 type FuncProperty[V any, E encoding.Marshalable] struct {
@@ -144,7 +146,7 @@ func (p *FuncProperty[V, E]) IsWritable() bool { return p.set != nil }
 func (p *FuncProperty[V, E]) MarshalValue() ([]byte, error) {
 	v, err := p.read()
 	if err != nil {
-		return nil, asAccessError(err, bacnet.DeviceError, bacnet.OperationalProblem)
+		return nil, fieldError(err)
 	}
 	return p.encode(v).MarshalPrimitive()
 }
@@ -160,7 +162,7 @@ func (p *FuncProperty[V, E]) UnmarshalValue(data []byte) error {
 		return NewAccessError(bacnet.PropertyError, bacnet.InvalidDataType, err)
 	}
 	if err := p.Set(p.decode(e)); err != nil {
-		return asAccessError(err, bacnet.DeviceError, bacnet.OperationalProblem)
+		return fieldError(err)
 	}
 	return nil
 }
