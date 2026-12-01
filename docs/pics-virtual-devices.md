@@ -141,6 +141,13 @@ station whose queue is full waits for room. The devices are
 reached through the gateway's router, whose data link layers and networking
 options are in the gateway PICS.
 
+## Reply time
+
+A confirmed request the device cannot answer in time is aborted with
+APPLICATION_EXCEEDED_REPLY_TIME (H.2.1.4), a tenth before APDU_Timeout and
+at most 500 ms before it, so that a client with the same APDU_Timeout gets
+the Abort before it sends the request again.
+
 ## Segmentation
 
 Segmented requests and responses, both directions. Max_Segments_Accepted is

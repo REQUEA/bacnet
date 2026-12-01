@@ -128,3 +128,18 @@ func TestServerReplyInTime(t *testing.T) {
 		t.Errorf("%d server transactions left", n)
 	}
 }
+
+// The server aborts a little before APDU_Timeout, so that the Abort reaches
+// a client with the same timeout before it sends the request again.
+func TestServerReplyTimeoutMargin(t *testing.T) {
+	for _, tc := range []struct{ apdu, want time.Duration }{
+		{100 * time.Millisecond, 90 * time.Millisecond},
+		{3 * time.Second, 2700 * time.Millisecond},
+		{10 * time.Second, 9500 * time.Millisecond},
+		{60 * time.Second, 59500 * time.Millisecond},
+	} {
+		if got := serverReplyTimeout(tc.apdu); got != tc.want {
+			t.Errorf("APDU_Timeout %v: abort after %v, want %v", tc.apdu, got, tc.want)
+		}
+	}
+}

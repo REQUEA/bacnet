@@ -100,3 +100,46 @@ func TestGatewaySlowRequestAborted(t *testing.T) {
 		t.Errorf("abort after %v, want about the device's APDU_Timeout, 500 ms", elapsed)
 	}
 }
+
+// With the same APDU_Timeout on both sides, the client gets the server's
+// Abort, not its own timeout. On this in-memory network the Abort arrives at
+// once, so the test passes even without the server's early abort
+// (serverReplyTimeout, tested in applicationlayer): it guards the outcome,
+// not the margin.
+func TestGatewayAbortBeforeClientTimeout(t *testing.T) {
+	f := newFixture(t)
+	const apduTimeout = 300 // ms, on the client and on the virtual device
+	newDev := func(instance uint32, name string) *objectmodel.Device {
+		return objectmodel.NewDevice(objectmodel.NewDeviceObject(
+			bacnet.BACnetObjectIdentifier(uint32(bacnet.BacnetDevice)<<22|instance), name,
+			bacnet.DeviceStatusOperational, "REQUEA", 0, name, "1.0", "1.0",
+			nil, nil, 1476, bacnet.SegmentationSupportBoth, apduTimeout, 3, 0, 16))
+	}
+	if err := f.db.AddDevice(newDev(900, "Client")); err != nil {
+		t.Fatal(err)
+	}
+	vn, _ := f.gw.AddVirtualNetwork(VirtualNetworkConfig{PortID: 2, Network: virtNet})
+	vd, err := vn.AddDevice(VirtualDeviceConfig{Device: newDev(5, "Slow")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	ai := objectmodel.NewAnalogInputObject(1, "Slow input", bacnet.NoUnits)
+	_ = ai.SetProperty(bacnet.PresentValue, objectmodel.NewRealFuncProperty(func() (float32, error) {
+		<-release
+		return 0, nil
+	}, nil))
+	if err := vd.AddObject(ai); err != nil {
+		t.Fatal(err)
+	}
+	mustStart(t, f.gw)
+
+	for range 5 {
+		_, err := f.readPV(t, vd.Address(), 5*time.Second)
+		var ab *servicelayer.AbortResponse
+		if !errors.As(err, &ab) || ab.Local || ab.Reason != bacnet.AbortReasonApplicationExceededReplyTime {
+			t.Fatalf("ReadProperty: %v, want the server's abort", err)
+		}
+	}
+}
