@@ -248,3 +248,62 @@ func TestVirtualMAC(t *testing.T) {
 		t.Error("String/IsBroadcast mismatch")
 	}
 }
+
+// A unicast to a full queue waits for room: the network is in memory, and a
+// full queue is a receiver busy for a moment.
+func TestVirtualUnicastWaitsForRoom(t *testing.T) {
+	n, _ := NewVirtualNetwork(VirtualNetworkConfig{MACLength: 1, QueueLength: 2, SendTimeout: 2 * time.Second})
+	a, _ := newStartedPort(t, n, []byte{1})
+	b, err := n.AddPort([]byte{2}) // started later
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if err := a.Send([]byte{byte(i)}, []byte{2}); err != nil {
+			t.Fatalf("send %d: %v", i, err)
+		}
+	}
+	h := make(chanHandler, 16)
+	b.SetNPDUHandler(h)
+	time.AfterFunc(50*time.Millisecond, b.Start)
+	start := time.Now()
+	if err := a.Send([]byte{2}, []byte{2}); err != nil {
+		t.Fatalf("send to a queue that drains: %v", err)
+	}
+	if waited := time.Since(start); waited < 40*time.Millisecond {
+		t.Errorf("send returned after %v, before the queue had room", waited)
+	}
+	for i := range 3 {
+		if f := expectFrame(t, h); f.data[0] != byte(i) {
+			t.Errorf("frame %d = %x", i, f.data)
+		}
+	}
+}
+
+func TestVirtualUnicastWaitEnds(t *testing.T) {
+	n, _ := NewVirtualNetwork(VirtualNetworkConfig{MACLength: 1, QueueLength: 1, SendTimeout: -1})
+	a, _ := newStartedPort(t, n, []byte{1})
+	if _, err := n.AddPort([]byte{2}); err != nil {
+		t.Fatal(err)
+	}
+	_ = a.Send([]byte{0}, []byte{2})
+	start := time.Now()
+	if err := a.Send([]byte{1}, []byte{2}); !errors.Is(err, ErrVirtualQueueFull) {
+		t.Errorf("send with no wait: got %v, want ErrVirtualQueueFull", err)
+	}
+	if time.Since(start) > 50*time.Millisecond {
+		t.Errorf("send with a negative timeout waited %v", time.Since(start))
+	}
+
+	// A removed receiver ends the wait.
+	n2, _ := NewVirtualNetwork(VirtualNetworkConfig{MACLength: 1, QueueLength: 1, SendTimeout: 5 * time.Second})
+	c, _ := newStartedPort(t, n2, []byte{1})
+	if _, err := n2.AddPort([]byte{2}); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Send([]byte{0}, []byte{2})
+	time.AfterFunc(50*time.Millisecond, func() { n2.RemovePort([]byte{2}) })
+	if err := c.Send([]byte{1}, []byte{2}); !errors.Is(err, ErrVirtualPortClosed) {
+		t.Errorf("send to a removed station: got %v, want ErrVirtualPortClosed", err)
+	}
+}

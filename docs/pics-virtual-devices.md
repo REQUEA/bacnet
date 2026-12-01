@@ -135,7 +135,8 @@ same way (H.2.1.5).
 ## Data link layer
 
 Virtual network (Annex H): in-memory, MAC length 1 to 6 octets (default 3,
-the device instance), maximum APDU 1476 octets by default. The devices are
+the device instance), maximum APDU 1476 octets by default; a unicast to a
+station whose queue is full waits for room. The devices are
 reached through the gateway's router, whose data link layers and networking
 options are in the gateway PICS.
 

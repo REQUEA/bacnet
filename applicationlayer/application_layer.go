@@ -2,6 +2,7 @@ package applicationlayer
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"slices"
 	"sync"
@@ -123,9 +124,15 @@ type ApplicationEntity struct {
 	serviceLayer            ServiceHandler
 	networkEntity           networklayer.NetworkEntity
 	remoteDeviceCache       *objectmodel.RemoteDeviceCache
-	clientInvokeIDMutex     sync.Mutex
-	clientInvokeID          uint
-	ignoreRequests          atomic.Bool
+	clientInvokeID          uint       // last invoke ID given, guarded by clientTransactionsMutex
+	clientIDFree            *sync.Cond // signaled when a client transaction ends
+	// clientIndex locates the client transactions in ClientTransactions,
+	// and clientPerPeer counts them by destination, so that matching a
+	// response and choosing an invoke ID take constant time however many
+	// requests are outstanding. Guarded by clientTransactionsMutex.
+	clientIndex    map[clientKey]int
+	clientPerPeer  map[string]int
+	ignoreRequests atomic.Bool
 }
 
 // SetIgnoreRequests makes the entity drop the confirmed requests it receives,
@@ -192,41 +199,100 @@ func (ae *ApplicationEntity) addServerTransaction(t *ServerTransaction) {
 	ae.ServerTransactions = append(ae.ServerTransactions, t)
 }
 
+// clientKey identifies a client transaction: its destination and invoke ID.
+type clientKey struct {
+	peer     string
+	invokeID uint
+}
+
+// peerKey returns the key of a destination address: its network number and
+// MAC octets.
+func peerKey(addr *bacnet.BACnetAddress) string {
+	if addr == nil {
+		return ""
+	}
+	var mac []byte
+	if addr.Mac != nil {
+		mac = addr.Mac.GetBytes()
+	}
+	return string(binary.BigEndian.AppendUint16(nil, uint16(addr.Network))) + string(mac)
+}
+
+func keyOf(id *TransactionID) clientKey {
+	return clientKey{peer: peerKey(id.Address), invokeID: id.InvokeID}
+}
+
 func (ae *ApplicationEntity) getClientTransaction(id *TransactionID) *ClientTransaction {
 	ae.clientTransactionsMutex.Lock()
 	defer ae.clientTransactionsMutex.Unlock()
-	for _, t := range ae.ClientTransactions {
-		if t != nil && t.ID.Equal(id) {
-			return t
-		}
+	if i, ok := ae.clientIndex[keyOf(id)]; ok {
+		return ae.ClientTransactions[i]
 	}
 	return nil
 }
 
+// addClientTransaction gives t an invoke ID and registers it. The invoke ID
+// is one octet, and must not be in use by another request to the same
+// device (ASHRAE 135, 5.4): when all 256 are, addClientTransaction waits for
+// one of those requests to end.
 func (ae *ApplicationEntity) addClientTransaction(t *ClientTransaction) {
 	ae.clientTransactionsMutex.Lock()
 	defer ae.clientTransactionsMutex.Unlock()
-	for i := range ae.ClientTransactions {
-		if ae.ClientTransactions[i] == nil {
-			ae.ClientTransactions[i] = t
-			return
+	if ae.clientIDFree == nil {
+		ae.clientIDFree = sync.NewCond(&ae.clientTransactionsMutex)
+		ae.clientIndex = make(map[clientKey]int)
+		ae.clientPerPeer = make(map[string]int)
+	}
+	for !ae.assignInvokeID(t) {
+		ae.clientIDFree.Wait()
+	}
+	slot := slices.Index(ae.ClientTransactions, nil)
+	if slot < 0 {
+		slot = len(ae.ClientTransactions)
+		ae.ClientTransactions = append(ae.ClientTransactions, t)
+	} else {
+		ae.ClientTransactions[slot] = t
+	}
+	key := keyOf(t.ID)
+	ae.clientIndex[key] = slot
+	ae.clientPerPeer[key.peer]++
+}
+
+// assignInvokeID gives t the next invoke ID not in use with its
+// destination, and reports false if all are. clientTransactionsMutex must be
+// held.
+func (ae *ApplicationEntity) assignInvokeID(t *ClientTransaction) bool {
+	peer := peerKey(t.ID.Address)
+	if ae.clientPerPeer[peer] >= 256 {
+		return false
+	}
+	for range 256 {
+		ae.clientInvokeID = (ae.clientInvokeID + 1) % 256
+		if _, inUse := ae.clientIndex[clientKey{peer, ae.clientInvokeID}]; !inUse {
+			t.ID.InvokeID = ae.clientInvokeID
+			return true
 		}
 	}
-	ae.ClientTransactions = append(ae.ClientTransactions, t)
+	return false
 }
 
 func (ae *ApplicationEntity) removeClientTransaction(id *TransactionID) *ClientTransaction {
 	ae.clientTransactionsMutex.Lock()
 	defer ae.clientTransactionsMutex.Unlock()
-	for i := range ae.ClientTransactions {
-		if ae.ClientTransactions[i] != nil && ae.ClientTransactions[i].ID.Equal(id) {
-			result := ae.ClientTransactions[i]
-			ae.ClientTransactions[i] = nil
-			result.finish()
-			return result
-		}
+	key := keyOf(id)
+	i, ok := ae.clientIndex[key]
+	if !ok {
+		return nil
 	}
-	return nil
+	result := ae.ClientTransactions[i]
+	ae.ClientTransactions[i] = nil
+	delete(ae.clientIndex, key)
+	if ae.clientPerPeer[key.peer]--; ae.clientPerPeer[key.peer] == 0 {
+		delete(ae.clientPerPeer, key.peer)
+	}
+	ae.clientIDFree.Broadcast()
+	result.finish()
+	return result
 }
 
 type ConfServFlags struct {
@@ -393,6 +459,13 @@ func (e *ClientNetworkTransactionEvent) Exec() {
 			return
 		}
 		e.transaction.HandleSegmentAckPdu(e.indication, header)
+	case Abort:
+		header, ok := e.header.(*AbortHeader)
+		if !ok {
+			logger.Error("wrong header type for Abort")
+			return
+		}
+		e.transaction.HandleAbortPdu(int(header.AbortReason))
 	default:
 		logger.Trace("Invalid PDU received for a client transaction: ", e.header.GetType().String())
 	}
@@ -457,16 +530,6 @@ func (ae *ApplicationEntity) HandleNUnitReportIndication(ind *networklayer.NRepo
 	}
 }
 
-// nextClientInvokeID returns the next invoke ID for a client request. It is
-// safe for concurrent use and wraps at 256, since the invoke ID is one octet
-// on the wire and responses are matched against it.
-func (ae *ApplicationEntity) nextClientInvokeID() uint {
-	ae.clientInvokeIDMutex.Lock()
-	defer ae.clientInvokeIDMutex.Unlock()
-	ae.clientInvokeID = (ae.clientInvokeID + 1) % 256
-	return ae.clientInvokeID
-}
-
 // clientTiming returns the APDU timeout, the segment timeout and the number
 // of retries of this device's requests: the APDU_Timeout,
 // APDU_Segment_Timeout and Number_Of_APDU_Retries of the local device, or
@@ -517,8 +580,7 @@ func (ae *ApplicationEntity) SendConfServRequest(
 	priority networklayer.NPDUPriority,
 	data []byte,
 ) *ConfServFuture {
-	id := NewTransactionID(dest, ae.nextClientInvokeID())
-	logger.Tracef("send confirmed-service-request service=%v invokeID=%d to %s", serviceChoice, id.InvokeID, dest)
+	id := NewTransactionID(dest, 0) // the invoke ID is given by addClientTransaction
 	transaction := NewClientTransaction(&id)
 	transaction.applicationEntity = ae
 	transaction.serviceLayer = ae.serviceLayer
@@ -544,6 +606,7 @@ func (ae *ApplicationEntity) SendConfServRequest(
 	transaction.future = future
 
 	ae.addClientTransaction(transaction)
+	logger.Tracef("send confirmed-service-request service=%v invokeID=%d to %s", serviceChoice, id.InvokeID, dest)
 	transaction.HandleConfServRequest(dest, expectedReply, priority)
 	transaction.Start()
 	return future

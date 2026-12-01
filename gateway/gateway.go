@@ -280,6 +280,10 @@ type VirtualNetworkConfig struct {
 	MaxPDULength uint
 	// QueueLength is the receive queue capacity of each station. Default 64.
 	QueueLength int
+	// SendTimeout is how long a frame waits for room in a station's full
+	// queue, such as the router's when many devices answer at once, before
+	// it is dropped. Default 200 ms; negative drops it at once.
+	SendTimeout time.Duration
 	// RouterMAC is the router's address on this network. Default: all 0xFF,
 	// which no instance-derived MAC can take with the default MAC length.
 	RouterMAC []byte
@@ -304,6 +308,7 @@ func (g *Gateway) AddVirtualNetwork(cfg VirtualNetworkConfig) (*VirtualNetwork, 
 		MACLength:    cfg.MACLength,
 		MaxPDULength: cfg.MaxPDULength,
 		QueueLength:  cfg.QueueLength,
+		SendTimeout:  cfg.SendTimeout,
 	})
 	if err != nil {
 		return nil, err
