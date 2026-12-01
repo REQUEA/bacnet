@@ -149,7 +149,10 @@ err := sp.SetProperty(bacnet.PresentValue, objectmodel.NewRealFuncProperty(
 - An error from a getter or setter means that the field device could not be
   reached: it sets the object's Reliability to COMMUNICATION_FAILURE and is
   reported to the client as `device/operational-problem`, except by a virtual
-  device, which does not answer (ASHRAE 135 H.2.2.1). Return an `*objectmodel.AccessError` to choose
+  device, which does not answer (ASHRAE 135 H.2.2.1). Reads return the last
+  value read meanwhile, or the initial value set with
+  `.WithInitialValue(v)` if the getter never succeeded: the objects of the
+  router device must do so, as they must answer with a value (H.2.3.2). Return an `*objectmodel.AccessError` to choose
   the error class and code, e.g.
   `objectmodel.NewAccessError(bacnet.PropertyError, bacnet.ValueOutOfRange, err)`.
 - A value of the wrong data type is rejected with `property/invalid-data-type`

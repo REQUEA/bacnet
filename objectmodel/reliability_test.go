@@ -197,3 +197,38 @@ func TestTwoFailingProperties(t *testing.T) {
 	_ = realOf(t, inc)
 	wantReliability(t, av, bacnet.ReliabilityNoFaultDetected)
 }
+
+func TestFuncPropertyInitialValue(t *testing.T) {
+	f := &field{value: 21, readErr: errors.New("no answer")}
+	av := objectmodel.NewAnalogValueObject(1, "Setpoint", bacnet.DegreesCelsius)
+	if err := av.SetProperty(bacnet.PresentValue,
+		objectmodel.NewRealFuncProperty(f.get, f.set).WithInitialValue(18)); err != nil {
+		t.Fatal(err)
+	}
+	pv := av.GetProperty(bacnet.PresentValue)
+	if v := realOf(t, pv); v != 18 {
+		t.Errorf("present value %v before any value read, want the initial value, 18", v)
+	}
+	wantReliability(t, av, bacnet.ReliabilityCommunicationFailure)
+
+	f.readErr = nil
+	if v := realOf(t, pv); v != 21 {
+		t.Errorf("present value %v, want 21", v)
+	}
+	wantReliability(t, av, bacnet.ReliabilityNoFaultDetected)
+
+	// Once a value is read, the initial value is gone for good.
+	pv.(*objectmodel.RealFuncProperty).WithInitialValue(5)
+	f.readErr = errors.New("no answer")
+	if v := realOf(t, pv); v != 21 {
+		t.Errorf("present value %v during the failure, want the last value read, 21", v)
+	}
+}
+
+func TestUnboundFuncPropertyIgnoresInitialValue(t *testing.T) {
+	f := &field{readErr: errors.New("no answer")}
+	p := objectmodel.NewRealFuncProperty(f.get, nil).WithInitialValue(18)
+	if _, err := p.MarshalValue(); err == nil {
+		t.Error("a property outside any object returned its initial value")
+	}
+}

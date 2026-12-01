@@ -110,7 +110,10 @@ func (rd *RouterDevice) Device() *objectmodel.Device { return rd.device }
 // Objects returns the router device's object database.
 func (rd *RouterDevice) Objects() objectmodel.ObjectModel { return rd.db }
 
-// AddObject adds an object to the router device.
+// AddObject adds an object to the router device. An object that maps data
+// of a non-BACnet device must return a value, not an error, while that
+// device is offline (ASHRAE 135 H.2.3.2): give its function-backed properties
+// an initial value (objectmodel.FuncProperty.WithInitialValue).
 func (rd *RouterDevice) AddObject(obj objectmodel.Object) error {
 	return rd.db.AddObject(rd.device, obj)
 }
