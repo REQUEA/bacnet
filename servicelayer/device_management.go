@@ -412,9 +412,11 @@ func (s *WhoHasService) HandleUnconfServIndication(indication *applicationlayer.
 			continue
 		}
 		dest := &bacnet.BACnetAddress{Network: bacnet.BroadcastDNET}
-		if err := sh.applicationEntity.SendUnconfirmedService(
-			bacnet.UnconfirmedServiceChoiceIHave, dest, networklayer.NormalPriority, data,
-		); err != nil {
+		key := fmt.Sprintf("I-Have %d %v,%d", devID.Instance(), bacnet.ObjectType(objID.ObjType()), objID.Instance())
+		if err := sh.announce(key, func() error {
+			return sh.applicationEntity.SendUnconfirmedService(
+				bacnet.UnconfirmedServiceChoiceIHave, dest, networklayer.NormalPriority, data)
+		}); err != nil {
 			logger.Error("could not send I-Have: ", err)
 		}
 	}

@@ -77,6 +77,7 @@ type Gateway struct {
 	started      bool
 	routerDevice *RouterDevice
 	probeWait    time.Duration
+	pacer        *pacer
 }
 
 // New creates a gateway around router. Physical ports are added to the
@@ -87,7 +88,23 @@ func New(router *networklayer.RouterNetworkEntity) *Gateway {
 		remoteCache: &objectmodel.RemoteDeviceCache{},
 		networks:    make(map[bacnet.NetworkNumber]*VirtualNetwork),
 		instances:   make(map[uint32]struct{}),
+		pacer:       newPacer(),
 	}
+}
+
+// SetAnnounceInterval spaces out the I-Am and I-Have messages of the
+// gateway's devices, the router device's included, so that a gateway of
+// many devices does not flood the network with them (ASHRAE 135 H.2.2.2):
+// the I-Am of each device at Start, and the answers to a global Who-Is or
+// Who-Has. The messages go out one at a time, interval apart, in the order
+// they were made; a message still waiting is not queued again. A device
+// that goes offline meanwhile sends nothing. 0, the default, sends them at
+// once.
+//
+// A full round of N devices takes N times interval: keep it within the
+// time clients wait for answers to a Who-Is, typically a few seconds.
+func (g *Gateway) SetAnnounceInterval(interval time.Duration) {
+	g.pacer.setInterval(interval)
 }
 
 // Router returns the router the gateway was created with.
@@ -525,6 +542,7 @@ func (vn *VirtualNetwork) addDevice(cfg VirtualDeviceConfig, instance uint32, ma
 		}
 	}
 	sh := servicelayer.NewServiceHandler(ae, db)
+	sh.SetAnnouncementScheduler(vn.gateway.pacer.schedule)
 	sh.SetSilentOnCommunicationFailure(true)
 	sh.SetOffline(cfg.Offline)
 	if cfg.EnableCOV {

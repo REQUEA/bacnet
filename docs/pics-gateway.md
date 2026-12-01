@@ -100,7 +100,9 @@ and the FAULT flag (H.2.3.2).
   gateway and, with `Gateway.SetProbe`, checked on the internetwork, like the
   virtual network numbers. Virtual devices of offline non-BACnet devices stay
   silent (H.2.2.1); objects of the router device answer with their last or
-  initial value, flagged FAULT (H.2.3.2).
+  initial value, flagged FAULT (H.2.3.2). The I-Am and I-Have of the
+  gateway's devices can be spaced out (`Gateway.SetAnnounceInterval`,
+  H.2.2.2).
 - Network messages: Who-Is-Router-To-Network, I-Am-Router-To-Network,
   Reject-Message-To-Network (reasons 1 to 4 sent),
   Router-Busy-To-Network / Router-Available-To-Network (sent and received),
