@@ -34,6 +34,10 @@ import (
 // application's answer, not a communication failure, and leaves Reliability
 // unchanged.
 //
+// A property for a field device that cannot take writes at once, such as one
+// that sleeps, can keep the writes of clients and pass them to the setter
+// later: see WithWriteBehind.
+//
 // Use the typed constructors (NewRealFuncProperty, ...).
 type FuncProperty[V any, E encoding.Marshalable] struct {
 	get    func() (V, error)
@@ -44,6 +48,12 @@ type FuncProperty[V any, E encoding.Marshalable] struct {
 	mu    sync.Mutex
 	owner *ObjectBase
 	last  *V // last value the getter returned
+
+	writeBehind bool
+	onPending   func()
+	pending     *V     // value written by a client, not passed to the setter yet
+	pendingGen  uint64 // counts the writes kept, so that Flush keeps a newer one
+	flushMu     sync.Mutex
 }
 
 func newFuncProperty[V any, E encoding.Marshalable](
@@ -95,6 +105,94 @@ func (p *FuncProperty[V, E]) WithInitialValue(v V) *FuncProperty[V, E] {
 	return p
 }
 
+// WithWriteBehind makes the writes of clients succeed at once, without
+// calling the setter: the value is kept as pending, and reads return it,
+// without calling the getter, until Flush passes it to the setter. A newer
+// write replaces it. This is for field devices that cannot take a write
+// within the client's APDU timeout, or that sleep, which ASHRAE 135 H.2.1.1
+// and H.2.1.5 allow a gateway to acknowledge before the write reaches them.
+//
+// onPending, if not nil, is called after each write kept, on the service
+// handler goroutine and before the client gets its answer: it must not
+// block. It can start a Flush on another goroutine, or note that the device
+// has a write waiting for it to wake up. Device.FlushWrites flushes all the
+// properties of a device.
+//
+// It returns p. It has no effect on a read-only property, and calls made by
+// the application, Set and SetValue, still call the setter at once.
+func (p *FuncProperty[V, E]) WithWriteBehind(onPending func()) *FuncProperty[V, E] {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.set != nil {
+		p.writeBehind = true
+		p.onPending = onPending
+	}
+	return p
+}
+
+// Pending returns the value written by a client and not yet passed to the
+// setter, and whether there is one (WithWriteBehind).
+func (p *FuncProperty[V, E]) Pending() (V, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pending == nil {
+		var zero V
+		return zero, false
+	}
+	return *p.pending, true
+}
+
+// Flush passes the pending value, if there is one, to the setter
+// (WithWriteBehind). If the field device cannot be reached, the value stays
+// pending for the next Flush and the object's Reliability becomes
+// COMMUNICATION_FAILURE, as for any setter call. If the setter refuses the
+// value with an *AccessError, the value is dropped: reads return the
+// getter's value again. Either way Flush returns the setter's error.
+//
+// When the value read changes, as after a refused write, the application
+// sends the COV notifications (servicelayer.ServiceHandler.CheckAndNotifyCOV).
+func (p *FuncProperty[V, E]) Flush() error {
+	p.flushMu.Lock()
+	defer p.flushMu.Unlock()
+	p.mu.Lock()
+	if p.pending == nil {
+		p.mu.Unlock()
+		return nil
+	}
+	v, gen := *p.pending, p.pendingGen
+	p.mu.Unlock()
+
+	err := p.set(v)
+	p.report(err)
+	if isCommunicationFailure(err) {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err == nil {
+		p.last = &v
+	}
+	if p.pendingGen == gen { // no newer write meanwhile
+		p.pending = nil
+	}
+	return err
+}
+
+// flushWrite implements writeFlusher.
+func (p *FuncProperty[V, E]) flushWrite() error { return p.Flush() }
+
+// keep keeps v as the pending value of a client write.
+func (p *FuncProperty[V, E]) keep(v V) {
+	p.mu.Lock()
+	p.pending = &v
+	p.pendingGen++
+	onPending := p.onPending
+	p.mu.Unlock()
+	if onPending != nil {
+		onPending()
+	}
+}
+
 // Get calls the getter and returns its result, error included.
 func (p *FuncProperty[V, E]) Get() (V, error) {
 	v, err := p.get()
@@ -109,8 +207,15 @@ func (p *FuncProperty[V, E]) Get() (V, error) {
 
 // read calls the getter. On a communication failure of a property held by
 // an object, it returns the last value read, or the initial value, if there
-// is one.
+// is one. A pending client write is returned without calling the getter.
 func (p *FuncProperty[V, E]) read() (V, error) {
+	p.mu.Lock()
+	if p.pending != nil {
+		v := *p.pending
+		p.mu.Unlock()
+		return v, nil
+	}
+	p.mu.Unlock()
 	v, err := p.Get()
 	if !isCommunicationFailure(err) {
 		return v, err
@@ -171,7 +276,7 @@ func (p *FuncProperty[V, E]) MarshalValue() ([]byte, error) {
 }
 
 // UnmarshalValue decodes a value written by a client and passes it to the
-// setter. A value of the wrong data type is rejected before the setter is called.
+// setter, or keeps it for Flush with WithWriteBehind. A value of the wrong data type is rejected before the setter is called.
 func (p *FuncProperty[V, E]) UnmarshalValue(data []byte) error {
 	if p.set == nil {
 		return NewAccessError(bacnet.PropertyError, bacnet.WriteAccessDenied, nil)
@@ -179,6 +284,13 @@ func (p *FuncProperty[V, E]) UnmarshalValue(data []byte) error {
 	e := newEncodingValue[E]()
 	if _, err := e.Unmarshal(data); err != nil {
 		return NewAccessError(bacnet.PropertyError, bacnet.InvalidDataType, err)
+	}
+	p.mu.Lock()
+	writeBehind := p.writeBehind
+	p.mu.Unlock()
+	if writeBehind {
+		p.keep(p.decode(e))
+		return nil
 	}
 	if err := p.Set(p.decode(e)); err != nil {
 		return fieldError(err)

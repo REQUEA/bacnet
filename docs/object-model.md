@@ -21,6 +21,7 @@ ObjectDatabase                one per stack (one per virtual device in a gateway
 - [Updating values and COV](#updating-values-and-cov)
 - [Properties](#properties)
 - [Function-backed properties](#function-backed-properties)
+- [Slow and sleeping field devices](#slow-and-sleeping-field-devices)
 - [Errors returned to clients](#errors-returned-to-clients)
 - [Defining your own object types](#defining-your-own-object-types)
 - [Database_Revision](#database_revision)
@@ -222,6 +223,45 @@ err := sp.SetProperty(bacnet.PresentValue, objectmodel.NewRealFuncProperty(
   device on each read.
 
 The setpoint in `main/virtual_gateway` is a complete example.
+
+## Slow and sleeping field devices
+
+A field device that sleeps, or that takes longer than the client's APDU
+timeout to accept a write, cannot be written through while the client
+waits. ASHRAE 135 H.2.1.1 and H.2.1.5 let a gateway acknowledge the write
+first and return the written value to later reads:
+
+```go
+sp := objectmodel.NewAnalogValueObject(1, "Setpoint", bacnet.DegreesCelsius)
+_ = sp.SetProperty(bacnet.PresentValue,
+    objectmodel.NewRealFuncProperty(field.CachedSetpoint, field.WriteSetpoint).
+        WithWriteBehind(func() { field.MarkWritePending() }))
+
+// When the field device wakes up:
+err := vd.Device().FlushWrites()
+```
+
+- A client write succeeds at once and the value is kept as pending; the
+  setter is not called. A newer write replaces it.
+- Reads return the pending value, without calling the getter.
+- The callback given to `WithWriteBehind` runs after each write kept, before
+  the client gets its answer: it must not block. For a slow device that is
+  always awake, it can start `go p.Flush()`.
+- `Flush` (one property) and `Device.FlushWrites` (all the properties of a
+  device) call the setter with the pending value. If the field device cannot
+  be reached, the value stays pending for the next flush, and Reliability
+  becomes COMMUNICATION_FAILURE. If the setter refuses the value with an
+  `AccessError`, the value is dropped and reads return the getter's value
+  again: send the COV notifications yourself.
+- `Set` and `SetValue`, called by the application, still call the setter at
+  once.
+- For a sleeping device, the getter returns the values the device last
+  reported, so that reads never wait for it (H.2.1.5).
+
+The Present_Value of commandable objects (outputs, and values created with
+`NewCommandable...`) needs none of this: a write changes the priority array
+at once, and `OnPresentValueChange` tells the application, which commands
+the field device when it can.
 
 ## Errors returned to clients
 

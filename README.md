@@ -157,6 +157,11 @@ err := sp.SetProperty(bacnet.PresentValue, objectmodel.NewRealFuncProperty(
   `objectmodel.NewAccessError(bacnet.PropertyError, bacnet.ValueOutOfRange, err)`.
 - A value of the wrong data type is rejected with `property/invalid-data-type`
   before the setter is called.
+- For a field device that sleeps or is slow to accept writes,
+  `.WithWriteBehind(onPending)` acknowledges client writes at once and keeps
+  them until `Flush` or `Device.FlushWrites` passes them to the setter, when
+  the device can take them (ASHRAE 135 H.2.1.1, H.2.1.5). See
+  [slow and sleeping field devices](docs/object-model.md#slow-and-sleeping-field-devices).
 
 To define an object type of your own, embed `*objectmodel.ObjectBase`:
 
