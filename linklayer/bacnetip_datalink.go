@@ -160,6 +160,10 @@ func (l *BACnetIPDatalink) AddPort(p *BACnetIPPort) {
 	l.Ports = append(l.Ports, p)
 }
 
+// Start starts receiving on Conn. The socket is set to report the
+// destination address of each datagram before Start returns, so that what
+// the stack sends from then on, such as its own broadcasts, comes back with
+// it. A datagram received before Start carries none and is dropped.
 func (l *BACnetIPDatalink) Start() error {
 	logger.Trace("Starting datalink")
 	if l.Conn == nil {
@@ -168,7 +172,11 @@ func (l *BACnetIPDatalink) Start() error {
 	if l.Ports == nil {
 		return fmt.Errorf("no port is configured")
 	}
-	go l.listen()
+	p := ipv4.NewPacketConn(l.Conn)
+	if err := p.SetControlMessage(ipv4.FlagSrc|ipv4.FlagInterface|ipv4.FlagDst, true); err != nil {
+		return fmt.Errorf("could not ask for the destination of datagrams: %w", err)
+	}
+	go l.listen(p)
 	return nil
 }
 
@@ -186,11 +194,7 @@ func (l *BACnetIPDatalink) getPortFromDest(dst net.IP) (*BACnetIPPort, bool) {
 	return nil, false
 }
 
-func (l *BACnetIPDatalink) listen() {
-	p := ipv4.NewPacketConn(l.Conn)
-	if err := p.SetControlMessage(ipv4.FlagSrc|ipv4.FlagInterface|ipv4.FlagDst, true); err != nil {
-		panic(err)
-	}
+func (l *BACnetIPDatalink) listen(p *ipv4.PacketConn) {
 mainloop:
 	for {
 		buff := make([]byte, 4096)
@@ -201,6 +205,13 @@ mainloop:
 				return
 			}
 			logger.Error("error reading from udp socket: ", err)
+			continue
+		}
+		if ctrlMsg == nil {
+			// Queued before Start asked for the destination address:
+			// without it the datagram cannot be matched to a port, nor
+			// told broadcast from unicast.
+			logger.Info("dropping a datagram from ", src, " received before the datalink started")
 			continue
 		}
 		if n > 0 {
@@ -219,13 +230,13 @@ mainloop:
 				continue
 			}
 			srcAddr, err := net.ResolveUDPAddr("udp", src.String())
-			sadr := BACnetIPMAC{
-				IP:   srcAddr.IP,
-				Port: srcAddr.Port,
-			}
 			if err != nil {
 				logger.Error("could not parse source address: ", err)
 				continue
+			}
+			sadr := BACnetIPMAC{
+				IP:   srcAddr.IP,
+				Port: srcAddr.Port,
 			}
 			for _, p := range l.Ports {
 				macbytes := p.Mac().GetBytes()
