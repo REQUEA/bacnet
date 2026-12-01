@@ -124,6 +124,10 @@ vd.Services().CheckAndNotifyCOV(ai, bacnet.PresentValue)
   nothing, not even with an error, and sends no I-Am or I-Have (ASHRAE 135
   H.2.2.1). `vd.SetOnline(true)` puts it back and sends its I-Am.
   `VirtualDeviceConfig.Offline` adds a device offline, for one not reached yet.
+- For a non-BACnet device that reports on a schedule, such as one that
+  sleeps, `vd.SetReportTimeout(d)` takes the virtual device offline when it
+  goes `d` without a report; call `vd.Reported()` on each report, which also
+  brings an offline device back (ASHRAE 135 H.2.1.5).
 - Clients must use a **global** (or directed) Who-Is to discover virtual
   devices. A local broadcast Who-Is on the BACnet/IP network is, correctly,
   not forwarded by the router to the virtual network.

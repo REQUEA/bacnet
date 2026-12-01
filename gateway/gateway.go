@@ -563,6 +563,7 @@ func (vn *VirtualNetwork) RemoveDevice(instance uint32) error {
 	if !ok {
 		return fmt.Errorf("%w: %d", ErrUnknownDevice, instance)
 	}
+	d.stopWatchdog()
 	d.removeNetworkPort()
 	vn.gateway.releaseInstance(instance)
 	return nil
@@ -598,6 +599,17 @@ type VirtualDevice struct {
 	db       *objectmodel.ObjectDatabase
 	sh       *servicelayer.ServiceHandler
 	port     *objectmodel.NetworkPortObject // created by the gateway, or nil
+
+	watchdog reportWatchdog
+}
+
+// reportWatchdog takes a device offline when it does not report in time.
+type reportWatchdog struct {
+	mu      sync.Mutex
+	timeout time.Duration
+	timer   *time.Timer
+	gen     uint64 // invalidates the timer of an earlier deadline
+	stopped bool   // the device was removed
 }
 
 // Instance returns the device object instance.
@@ -686,6 +698,67 @@ func (d *VirtualDevice) SetOnline(online bool) {
 
 // Online reports whether the device is online (SetOnline).
 func (d *VirtualDevice) Online() bool { return !d.sh.Offline() }
+
+// SetReportTimeout sets how long the non-BACnet device may go without
+// reporting, for one that reports on a schedule, such as a device that
+// sleeps: a device that does not report in time is taken offline
+// (SetOnline(false)), as ASHRAE 135 H.2.1.5 requires. The application calls
+// Reported each time the device reports; the first deadline is timeout from
+// now. Choose timeout longer than the reporting interval, to allow for a
+// late or lost report. 0 disables the check.
+func (d *VirtualDevice) SetReportTimeout(timeout time.Duration) {
+	w := &d.watchdog
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.timeout = timeout
+	d.armWatchdog()
+}
+
+// Reported tells that the non-BACnet device has just reported. A device
+// that is offline is put back online, and announces itself with I-Am on a
+// started gateway; with SetReportTimeout, the deadline of the next report
+// starts again.
+func (d *VirtualDevice) Reported() {
+	w := &d.watchdog
+	w.mu.Lock()
+	d.armWatchdog()
+	cameOnline := d.sh.SetOffline(false)
+	w.mu.Unlock()
+	if cameOnline && d.network.gateway.isStarted() {
+		d.sendIAm()
+	}
+}
+
+// armWatchdog starts the deadline of the next report, stopping the previous
+// one. d.watchdog.mu must be held.
+func (d *VirtualDevice) armWatchdog() {
+	w := &d.watchdog
+	if w.timer != nil {
+		w.timer.Stop()
+		w.timer = nil
+	}
+	w.gen++
+	if w.timeout <= 0 || w.stopped {
+		return
+	}
+	gen := w.gen
+	w.timer = time.AfterFunc(w.timeout, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.gen == gen && d.sh.SetOffline(true) {
+			logger.Info("gateway: device ", d.instance, " did not report in time: offline")
+		}
+	})
+}
+
+// stopWatchdog stops the report deadline of a removed device.
+func (d *VirtualDevice) stopWatchdog() {
+	w := &d.watchdog
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stopped = true
+	d.armWatchdog()
+}
 
 // announce puts the device in service: from now on, changes to its database
 // increase Database_Revision. Then it sends I-Am, if it is online.

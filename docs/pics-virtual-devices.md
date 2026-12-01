@@ -128,7 +128,9 @@ and passed to the device later (`Device.FlushWrites`).
 Offline non-BACnet devices (H.2.2.1): a request that fails because the field
 device cannot be reached gets no answer, and a device the application marks
 offline (`VirtualDevice.SetOnline`) answers no request and sends no I-Am or
-I-Have until it is back online.
+I-Have until it is back online. A device that reports on a schedule and
+misses its report (`VirtualDevice.SetReportTimeout`) is taken offline the
+same way (H.2.1.5).
 
 ## Data link layer
 
