@@ -79,7 +79,10 @@ Object_Name, Object_Type and Property_List are present in every object.
 The router device has one Network Port per router port, whose instance is
 the port ID, kept up to date as virtual networks are added and removed. The
 application can add other objects (`RouterDevice.AddObject`); their types are
-described in the virtual devices PICS.
+described in the virtual devices PICS. An object that maps data of an offline
+non-BACnet device returns its last value, or its initial value
+(`FuncProperty.WithInitialValue`), with Reliability COMMUNICATION_FAILURE
+and the FAULT flag (H.2.3.2).
 
 ## Data link layers
 
@@ -96,8 +99,8 @@ described in the virtual devices PICS.
 - Annex H virtual networks and devices; device instances unique within the
   gateway and, with `Gateway.SetProbe`, checked on the internetwork, like the
   virtual network numbers. Virtual devices of offline non-BACnet devices stay
-  silent (H.2.2.1); the router device answers with the cached value or an
-  error.
+  silent (H.2.2.1); objects of the router device answer with their last or
+  initial value, flagged FAULT (H.2.3.2).
 - Network messages: Who-Is-Router-To-Network, I-Am-Router-To-Network,
   Reject-Message-To-Network (reasons 1 to 4 sent),
   Router-Busy-To-Network / Router-Available-To-Network (sent and received),

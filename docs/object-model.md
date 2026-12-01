@@ -258,10 +258,20 @@ the other properties of the request are still returned.
 An error other than an `AccessError` means that the field device could not be
 reached (`objectmodel.IsCommunicationFailure` is true for the error sent): the
 object's Reliability becomes COMMUNICATION_FAILURE, and reads return the last
-value read. A virtual device of the `gateway` package does not answer a
+value read, or the initial value set with `WithInitialValue` if there is
+none yet. A virtual device of the `gateway` package does not answer a
 request that fails that way, ReadPropertyMultiple included, as ASHRAE 135
 H.2.2.1 requires: to the client, the device looks offline. An `AccessError`
 is the application's answer and is always sent.
+
+Objects of the gateway's router device are a different case (H.2.3.2): they
+must answer with a value even when the field device is offline. Give their
+function-backed properties an initial value:
+
+```go
+_ = ai.SetProperty(bacnet.PresentValue,
+    objectmodel.NewRealFuncProperty(field.ReadTemperature, nil).WithInitialValue(0))
+```
 
 ## Defining your own object types
 

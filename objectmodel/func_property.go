@@ -24,7 +24,8 @@ import (
 // COMMUNICATION_FAILURE and the FAULT bit of its Status_Flags, until a later
 // call succeeds. Meanwhile reads return the last value the getter returned,
 // so that clients see a value flagged as faulty rather than an error; a read
-// fails only if the getter never succeeded. Writes still fail.
+// fails only if the getter never succeeded and the property has no initial
+// value (WithInitialValue). Writes still fail.
 //
 // Errors are reported to the client as DeviceError/OperationalProblem
 // (IsCommunicationFailure is true for them), except by virtual devices, which
@@ -78,6 +79,22 @@ func (p *FuncProperty[V, E]) report(err error) {
 	}
 }
 
+// WithInitialValue gives p the value that reads return, during a
+// communication failure, until the getter first succeeds. Without it, such a
+// read fails. A gateway that models non-BACnet data as objects of its own
+// device must return values, not errors, when the non-BACnet device is
+// offline (ASHRAE 135 H.2.3.2): give its function-backed properties an
+// initial value. It returns p, and has no effect once the getter has
+// succeeded.
+func (p *FuncProperty[V, E]) WithInitialValue(v V) *FuncProperty[V, E] {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.last == nil {
+		p.last = &v
+	}
+	return p
+}
+
 // Get calls the getter and returns its result, error included.
 func (p *FuncProperty[V, E]) Get() (V, error) {
 	v, err := p.get()
@@ -91,7 +108,8 @@ func (p *FuncProperty[V, E]) Get() (V, error) {
 }
 
 // read calls the getter. On a communication failure of a property held by
-// an object, it returns the last value read, if there is one.
+// an object, it returns the last value read, or the initial value, if there
+// is one.
 func (p *FuncProperty[V, E]) read() (V, error) {
 	v, err := p.Get()
 	if !isCommunicationFailure(err) {
@@ -117,8 +135,9 @@ func (p *FuncProperty[V, E]) Set(v V) error {
 
 // GetValue returns the current value in its encoding type, like
 // PropertyBase.GetValue. During a communication failure it returns the last
-// value read; if the getter fails otherwise, or never succeeded, it returns
-// the zero value: use Get or MarshalValue to see the error.
+// value read, or the initial value; if the getter fails otherwise, or never
+// succeeded and there is no initial value, it returns the zero value: use Get
+// or MarshalValue to see the error.
 func (p *FuncProperty[V, E]) GetValue() any {
 	v, err := p.read()
 	if err != nil {
