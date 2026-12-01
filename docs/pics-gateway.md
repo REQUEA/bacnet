@@ -122,6 +122,13 @@ and the FAULT flag (H.2.3.2).
   port (Annex AB) secures its connections with TLS; BACnet/IP ports are not
   secured. Authentication and authorization (clause 17) are not supported.
 
+## Reply time
+
+A confirmed request the device cannot answer in time is aborted with
+APPLICATION_EXCEEDED_REPLY_TIME (H.2.1.4), a tenth before APDU_Timeout and
+at most 500 ms before it, so that a client with the same APDU_Timeout gets
+the Abort before it sends the request again.
+
 ## Segmentation
 
 Segmented requests and responses, both directions. Max_Segments_Accepted is

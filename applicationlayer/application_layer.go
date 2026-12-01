@@ -739,7 +739,7 @@ func (ae *ApplicationEntity) handleConfirmedServiceRequestPDU(indication *networ
 		return fmt.Errorf("apdu-timeout value is not an unsigned int")
 	}
 	tr.RequestTimer = NewTransactionTimer(
-		time.Duration(apduTimeoutUnsigned.Value())*time.Millisecond, //nolint:gosec
+		serverReplyTimeout(time.Duration(apduTimeoutUnsigned.Value())*time.Millisecond), //nolint:gosec
 		tr.OnRequestTimerFired,
 	)
 
@@ -822,6 +822,9 @@ const (
 	// defaultMaxApduLength is the safe fallback when the remote device's max APDU length is unknown.
 	defaultMaxApduLength = 480
 
+	// serverAbortMargin is the most by which the server's reply timeout is
+	// shorter than APDU_Timeout.
+	serverAbortMargin = 500 * time.Millisecond
 	// defaultClientApduTimeout is the default timeout for client confirmed-service requests.
 	defaultClientApduTimeout = 3 * time.Second
 
@@ -1328,4 +1331,14 @@ func (ae *ApplicationEntity) handleAbortPDU(indication *networklayer.NPDUIndicat
 	transaction.PushEvent(event)
 
 	return nil
+}
+
+// serverReplyTimeout returns how long a service may take to reply before the
+// server aborts the request with APPLICATION_EXCEEDED_REPLY_TIME (ASHRAE 135
+// H.2.1.4): a tenth less than APDU_Timeout, and at most serverAbortMargin
+// less. A client whose APDU_Timeout is the server's then gets the Abort
+// before it times out and sends the request again, instead of both
+// happening at the same moment.
+func serverReplyTimeout(apduTimeout time.Duration) time.Duration {
+	return apduTimeout - min(apduTimeout/10, serverAbortMargin)
 }
