@@ -75,6 +75,7 @@ func (g *Gateway) SetRouterDevice(dev *objectmodel.Device) (*RouterDevice, error
 		sh:      servicelayer.NewServiceHandler(ae, db),
 		ports:   make(map[int]*objectmodel.NetworkPortObject),
 	}
+	rd.sh.SetAnnouncementScheduler(g.pacer.schedule)
 
 	g.mu.Lock()
 	// Start or another SetRouterDevice may have run in the meantime.

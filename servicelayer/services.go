@@ -31,6 +31,9 @@ type ServiceHandler struct {
 
 	offline                      atomic.Bool
 	silentOnCommunicationFailure atomic.Bool
+
+	scheduleMu sync.Mutex
+	schedule   func(key string, send func()) // nil: announcements are sent at once
 }
 
 // NewServiceHandler creates a ServiceHandler for the given ObjectDatabase and wires it into the ApplicationEntity.
@@ -267,7 +270,46 @@ func (sh *ServiceHandler) sendIAmForDevice(device *objectmodel.Device) error {
 		return fmt.Errorf("could not marshal IAm request: %w", err)
 	}
 	dest := &bacnet.BACnetAddress{Network: bacnet.BroadcastDNET}
-	return sh.applicationEntity.SendIAmRequest(dest, networklayer.NormalPriority, data)
+	return sh.announce(fmt.Sprintf("I-Am %d", oid.Instance()), func() error {
+		return sh.applicationEntity.SendIAmRequest(dest, networklayer.NormalPriority, data)
+	})
+}
+
+// SetAnnouncementScheduler makes the handler pass each I-Am and I-Have it
+// sends, those answering Who-Is and Who-Has included, to schedule instead of
+// sending it at once. schedule calls send when the message is to go out; key
+// names the message (the same key for the same device, and object for an
+// I-Have), so that schedule can drop a duplicate of a message still waiting.
+// A gateway spaces out the announcements of its many devices this way
+// (ASHRAE 135 H.2.2.2).
+//
+// send does nothing if, meanwhile, the handler has gone offline or
+// DeviceCommunicationControl has disabled communication. A nil schedule
+// sends at once again.
+func (sh *ServiceHandler) SetAnnouncementScheduler(schedule func(key string, send func())) {
+	sh.scheduleMu.Lock()
+	defer sh.scheduleMu.Unlock()
+	sh.schedule = schedule
+}
+
+// announce sends an I-Am or I-Have with send, through the scheduler if
+// there is one. It returns the error of send, sent at once.
+func (sh *ServiceHandler) announce(key string, send func() error) error {
+	sh.scheduleMu.Lock()
+	schedule := sh.schedule
+	sh.scheduleMu.Unlock()
+	if schedule == nil {
+		return send()
+	}
+	schedule(key, func() {
+		if sh.Offline() || sh.CommunicationState() == bacnet.CommunicationDisable {
+			return
+		}
+		if err := send(); err != nil {
+			logger.Error("could not send ", key, ": ", err)
+		}
+	})
+	return nil
 }
 
 // SetCOVNotificationCallback registers a callback invoked when this stack
