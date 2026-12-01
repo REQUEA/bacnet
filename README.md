@@ -98,6 +98,10 @@ vd.Services().CheckAndNotifyCOV(ai, bacnet.PresentValue)
   `Start`. A network added later is announced by the router with
   I-Am-Router-To-Network; a device added later sends its I-Am immediately.
 - Device instances must be unique across all the virtual networks of a gateway.
+- To shut a gateway down, or rebuild it after a configuration change, call
+  `router.Stop()`, which ends the routing goroutine, then
+  `gw.RemoveVirtualNetwork` for each virtual network, then stop the datalinks
+  of the physical ports.
 - A device's virtual MAC defaults to its device instance on 3 octets
   (`VirtualNetworkConfig.MACLength`), so device 2001 is at `1001/0007D1`.
   Set `VirtualDeviceConfig.MAC` to choose it yourself.

@@ -24,6 +24,10 @@
 //
 // Virtual networks and devices can be added and removed before or after Start.
 //
+// To shut the gateway down, or rebuild it: router.Stop(), then
+// RemoveVirtualNetwork for each virtual network, then stop the datalinks of
+// the physical ports.
+//
 // Each virtual device gets a Network_Port object (instance 1) describing its
 // virtual network.
 //
@@ -369,6 +373,7 @@ func (g *Gateway) RemoveVirtualNetwork(n bacnet.NetworkNumber) error {
 	vn.devices = make(map[uint32]*VirtualDevice)
 	vn.mu.Unlock()
 	for instance, d := range devices {
+		d.stopWatchdog()
 		d.removeNetworkPort()
 		g.releaseInstance(instance)
 	}

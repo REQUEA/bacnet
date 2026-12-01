@@ -61,3 +61,21 @@ func TestGatewayReportTimeout(t *testing.T) {
 	time.Sleep(2 * timeout)
 	waitOnline(true, 0)
 }
+
+// Removing a virtual network stops the report deadlines of its devices.
+func TestGatewayReportTimeoutRemoveNetwork(t *testing.T) {
+	f := newFixture(t)
+	vn, _ := f.gw.AddVirtualNetwork(VirtualNetworkConfig{PortID: 2, Network: virtNet})
+	vd := addMeter(t, vn, 7, 1.5)
+	mustStart(t, f.gw)
+
+	const timeout = 100 * time.Millisecond
+	vd.SetReportTimeout(timeout)
+	if err := f.gw.RemoveVirtualNetwork(virtNet); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * timeout)
+	if !vd.Online() {
+		t.Error("the deadline of a device of a removed network took it offline")
+	}
+}

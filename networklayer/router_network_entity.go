@@ -26,6 +26,10 @@ type RouterNetworkEntity struct {
 	started     bool
 	scheduler   Scheduler[*NPDU]
 	routingCond sync.Cond
+	// stopped, guarded by routingCond.L, ends the routing goroutine and
+	// refuses new NPDUs; routeDone is closed when the goroutine returns.
+	stopped   bool
+	routeDone chan struct{}
 
 	// now returns the current time; tests replace it. Set before Start.
 	now func() time.Time
@@ -55,6 +59,7 @@ var (
 	ErrDuplicatePortID = errors.New("port ID already in use")
 	ErrDuplicateDNET   = errors.New("network number already directly connected")
 	ErrUnknownPort     = errors.New("no such port")
+	ErrRouterStopped   = errors.New("router stopped")
 )
 
 func NewRouterNetworkEntity() *RouterNetworkEntity {
@@ -255,7 +260,7 @@ func (e *RouterNetworkEntity) NReleaseRequest(_ *bacnet.BACnetAddress) error {
 }
 
 // Start launches the routing goroutine and announces the router. Calling it
-// more than once has no effect.
+// again before Stop has no effect; after Stop, it starts the router again.
 func (e *RouterNetworkEntity) Start() {
 	e.portsMu.Lock()
 	if e.started {
@@ -263,9 +268,14 @@ func (e *RouterNetworkEntity) Start() {
 		return
 	}
 	e.started = true
+	done := make(chan struct{})
+	e.routeDone = done
+	e.routingCond.L.Lock()
+	e.stopped = false
+	e.routingCond.L.Unlock()
 	e.portsMu.Unlock()
 
-	go e.route()
+	go e.route(done)
 	// Per BACnet §6.4.1 a router shall broadcast I-Am-Router-To-Network on each
 	// port at power-up, advertising the networks reachable through the others.
 	for _, p := range e.portsSnapshot() {
@@ -277,19 +287,47 @@ func (e *RouterNetworkEntity) Start() {
 	}
 }
 
-func (e *RouterNetworkEntity) route() {
+// Stop ends the routing goroutine and returns once it has exited. An NPDU
+// being routed is finished; the NPDUs still queued are dropped, and those
+// sent or received afterwards are refused with ErrRouterStopped. The ports
+// stay attached, and their datalinks running: stopping them is the caller's
+// responsibility. Calling Stop on a router that is not running has no effect.
+func (e *RouterNetworkEntity) Stop() {
+	e.portsMu.Lock()
+	if !e.started {
+		e.portsMu.Unlock()
+		return
+	}
+	e.started = false
+	done := e.routeDone
+	e.routingCond.L.Lock()
+	e.stopped = true
+	for {
+		if _, ok := e.scheduler.GetNext(); !ok {
+			break
+		}
+	}
+	e.routingCond.Broadcast()
+	e.routingCond.L.Unlock()
+	e.portsMu.Unlock()
+	<-done
+}
+
+func (e *RouterNetworkEntity) route(done chan<- struct{}) {
+	defer close(done)
 	for {
 		var npdu *NPDU
-		var ok bool
 		e.routingCond.L.Lock()
 		for {
-			npdu, ok = e.scheduler.GetNext()
-			if !ok {
-				e.routingCond.Wait()
-				//time.Sleep(10 * time.Millisecond)
-			} else {
+			if e.stopped {
+				e.routingCond.L.Unlock()
+				return
+			}
+			var ok bool
+			if npdu, ok = e.scheduler.GetNext(); ok {
 				break
 			}
+			e.routingCond.Wait()
 		}
 		e.routingCond.L.Unlock()
 		e.routeNPDU(npdu)
@@ -481,6 +519,9 @@ func (e *RouterNetworkEntity) announceBusy(p *Port, typ NetworkMessageType) {
 func (e *RouterNetworkEntity) schedule(priority int, npdu *NPDU) error {
 	e.routingCond.L.Lock()
 	defer e.routingCond.L.Unlock()
+	if e.stopped {
+		return ErrRouterStopped
+	}
 	err := e.scheduler.Schedule(priority, npdu)
 	if err != nil {
 		return err
