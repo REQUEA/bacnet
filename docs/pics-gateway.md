@@ -79,7 +79,8 @@ Object_Name, Object_Type and Property_List are present in every object.
 The router device has one Network Port per router port, whose instance is
 the port ID, kept up to date as virtual networks are added and removed. The
 application can add other objects (`RouterDevice.AddObject`); their types are
-described in the virtual devices PICS. An object that maps data of an offline
+described in the virtual devices PICS; Structured Views organize them
+(H.2.3.1). An object that maps data of an offline
 non-BACnet device returns its last value, or its initial value
 (`FuncProperty.WithInitialValue`), with Reliability COMMUNICATION_FAILURE
 and the FAULT flag (H.2.3.2).

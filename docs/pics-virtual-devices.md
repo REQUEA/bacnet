@@ -113,6 +113,7 @@ Status_Flags is set while it is not NORMAL.
 | CharacterString Value | Present_Value (W), Status_Flags, Event_State, Reliability, Out_Of_Service (W) |
 | Notification Class | Notification_Class, Priority (W), Ack_Required (W), Recipient_List (W) |
 | Trend Log | Enable (W), Start_Time (W), Stop_Time (W), Stop_When_Full (W), Buffer_Size, Log_Buffer (ReadRange only), Record_Count (W, 0 only), Total_Record_Count, Logging_Type, Status_Flags, Event_State, Reliability; polled, or COV with a monitored property: Log_Interval (W; writing 0 makes a polled log a COV one, and a non-zero value a COV log a polled one); triggered: Trigger (W); monitoring a property of its device: Log_DeviceObjectProperty |
+| Structured View | Node_Type, Subordinate_List, Subordinate_Annotations, Subordinate_Node_Types; optionally Node_Subtype. Set by the application, read-only for clients. |
 | Network Port | Status_Flags, Reliability, Out_Of_Service, Network_Type (VIRTUAL), Protocol_Level, Network_Number, Network_Number_Quality, MAC_Address, APDU_Length, Link_Speed, Changes_Pending |
 
 Each virtual device has one Network Port (instance 1, Network_Type VIRTUAL).
