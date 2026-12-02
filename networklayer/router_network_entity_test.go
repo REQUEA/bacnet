@@ -783,6 +783,35 @@ func TestRouterWhatIsNetworkNumber(t *testing.T) {
 	})
 }
 
+// A port whose number is a placeholder must not hand it to devices learning
+// their network number, and a learned number is not announced as configured.
+func TestRouterWhatIsNetworkNumberQuality(t *testing.T) {
+	unknown, learned, configured := newTestNet(t, 1, 10), newTestNet(t, 2, 20), newTestNet(t, 3, 30)
+	unknown.port.SetNetworkNumberQuality(bacnet.NetworkNumberUnknown)
+	learned.port.SetNetworkNumberQuality(bacnet.NetworkNumberLearned)
+	startedRouter(t, unknown, learned, configured)
+	whatIs := func() *NPDU { return NewNPDU().SetNetworkMessageType(WhatIsNetworkNumber) }
+
+	t.Run("unknown: not answered", func(t *testing.T) {
+		unknown.send(t, whatIs())
+		expectNoNetMsg(t, unknown.rx, NetworkNumberIs)
+	})
+	t.Run("learned: answered as not configured", func(t *testing.T) {
+		learned.send(t, whatIs())
+		is := expectNetMsg(t, learned.rx, NetworkNumberIs)
+		if !bytes.Equal(is.data, []byte{0x00, 0x14, 0x00}) {
+			t.Errorf("Network-Number-Is % x, want 00 14 00 (20, learned)", is.data)
+		}
+	})
+	t.Run("configured: answered as configured", func(t *testing.T) {
+		configured.send(t, whatIs())
+		is := expectNetMsg(t, configured.rx, NetworkNumberIs)
+		if !bytes.Equal(is.data, []byte{0x00, 0x1e, 0x01}) {
+			t.Errorf("Network-Number-Is % x, want 00 1e 01 (30, configured)", is.data)
+		}
+	})
+}
+
 func TestNPDUProprietaryMessageType(t *testing.T) {
 	n := NewNPDU().SetNetworkMessageType(0x80)
 	n.VendorID = 999

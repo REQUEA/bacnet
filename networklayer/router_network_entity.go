@@ -657,14 +657,21 @@ func (e *RouterNetworkEntity) handleNetworkLayerMessage(source *Port, sadr bacne
 		// security of 135-2008 to 135-2016 (clause 24, removed since).
 		e.rejectUnknownMessage(source, sadr, npdu)
 	case WhatIsNetworkNumber:
-		// Router ports always have a configured network number.
-		return source.Broadcast(NewNetworkNumberIsNPDU(source.Dnet, true))
+		// A port whose number is a placeholder stays silent, as a device that
+		// does not know its network number does.
+		quality := source.NetworkNumberQuality()
+		if quality == bacnet.NetworkNumberUnknown {
+			return nil
+		}
+		return source.Broadcast(NewNetworkNumberIsNPDU(source.Dnet, quality == bacnet.NetworkNumberConfigured))
 	case NetworkNumberIs:
 		n, _, err := parseNetworkNumberIs(npdu)
 		if err != nil {
 			return err
 		}
-		if n != source.Dnet {
+		// Learning the number is not implemented yet: the port keeps its
+		// placeholder.
+		if n != source.Dnet && source.NetworkNumberQuality() == bacnet.NetworkNumberConfigured {
 			logger.Error("Network-Number-Is ", n, " from ", sadr, " on port ", source.ID,
 				", whose network number is configured as ", source.Dnet)
 		}

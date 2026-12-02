@@ -127,6 +127,52 @@ func TestGatewayNetworkPorts(t *testing.T) {
 	}
 }
 
+// The Network_Port of a router port reports the quality of the port's network
+// number, and 0 when the number is only a placeholder.
+func TestRouterNetworkPortNumberQuality(t *testing.T) {
+	vnet, err := linklayer.NewVirtualNetwork(linklayer.VirtualNetworkConfig{MACLength: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(vnet.Close)
+	router := networklayer.NewRouterNetworkEntity()
+	for _, c := range []struct {
+		quality    bacnet.NetworkNumberQualityValue
+		wantNumber []byte
+	}{
+		{bacnet.NetworkNumberUnknown, []byte{0x21, 0x00}},
+		{bacnet.NetworkNumberLearned, []byte{0x21, 0x0b}},
+		{bacnet.NetworkNumberConfigured, []byte{0x21, 0x0b}},
+	} {
+		vp, _ := vnet.AddPort([]byte{byte(c.quality) + 1})
+		p := networklayer.NewPort(1, 11, vp)
+		p.SetNetworkNumberQuality(c.quality)
+		np, _, err := networkPortFor(router, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := marshalProp(t, np, bacnet.NetworkNumberProp); !bytes.Equal(got, c.wantNumber) {
+			t.Errorf("quality %d: Network_Number % x, want % x", c.quality, got, c.wantNumber)
+		}
+		if got := marshalProp(t, np, bacnet.NetworkNumberQuality); !bytes.Equal(got, []byte{0x91, byte(c.quality)}) {
+			t.Errorf("quality %d: Network_Number_Quality % x", c.quality, got)
+		}
+	}
+}
+
+func marshalProp(t *testing.T, o objectmodel.Object, id bacnet.PropertyIdentifier) []byte {
+	t.Helper()
+	p := o.GetProperty(id)
+	if p == nil {
+		t.Fatalf("no property %v", id)
+	}
+	b, err := p.MarshalValue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func TestGatewayRouterDeviceValidation(t *testing.T) {
 	f := newFixture(t)
 	vn, err := f.gw.AddVirtualNetwork(VirtualNetworkConfig{PortID: 2, Network: virtNet})

@@ -187,14 +187,22 @@ func networkPortFor(router *networklayer.RouterNetworkEntity, p *networklayer.Po
 		return nil, "", fmt.Errorf("datalink %T does not report its network type", dl)
 	}
 	name := fmt.Sprintf("Port %d (network %d)", p.ID, p.Dnet)
+	// Network_Number is 0 when the number is unknown: the port's own number is
+	// then a placeholder only the router uses.
+	number := p.Dnet
+	if p.NetworkNumberQuality() == bacnet.NetworkNumberUnknown {
+		number = 0
+		name = fmt.Sprintf("Port %d", p.ID)
+	}
 	np := objectmodel.NewNetworkPortObject(
 		uint32(p.ID), //nolint:gosec // port IDs are positive
 		name,
 		objectmodel.NetworkPortConfig{
-			NetworkType:   typer.NetworkType(),
-			NetworkNumber: p.Dnet,
-			MACAddress:    dl.Mac().GetBytes(),
-			APDULength:    dl.MaxPDULength(),
+			NetworkType:          typer.NetworkType(),
+			NetworkNumber:        number,
+			NetworkNumberQuality: p.NetworkNumberQuality(),
+			MACAddress:           dl.Mac().GetBytes(),
+			APDULength:           dl.MaxPDULength(),
 		})
 	if ip, ok := dl.(*linklayer.BACnetIPPort); ok {
 		addr, udpPort := ip.Address()

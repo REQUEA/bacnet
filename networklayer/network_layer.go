@@ -16,19 +16,42 @@ import (
 )
 
 type Port struct {
-	ID            int // used for management, cannot be 0
-	Dnet          bacnet.NetworkNumber
+	ID   int // used for management, cannot be 0
+	Dnet bacnet.NetworkNumber
+	// dnetQuality tells whether Dnet is known to be the number the rest of
+	// the internetwork uses for this network, see SetNetworkNumberQuality.
+	dnetQuality   bacnet.NetworkNumberQualityValue
 	portInfo      []byte
 	networkEntity NetworkEntity
 	datalinkPort  linklayer.DatalinkPort
 }
 
+// NewPort creates a port connected to network dnet. The network number is
+// taken as configured; see SetNetworkNumberQuality for one that is not.
 func NewPort(id, dnet int, dlPort linklayer.DatalinkPort) *Port {
 	return &Port{
 		ID:           id,
 		Dnet:         bacnet.NetworkNumber(dnet), //nolint:gosec
+		dnetQuality:  bacnet.NetworkNumberConfigured,
 		datalinkPort: dlPort,
 	}
+}
+
+// SetNetworkNumberQuality tells how the port's network number was obtained.
+// A router needs a number for each port to route, so a port whose number
+// nobody configured is created with a placeholder and marked
+// NetworkNumberUnknown: the router then does not answer What-Is-Network-Number
+// on it, which would hand the placeholder to devices learning their network
+// number. A learned number is announced as not configured.
+//
+// Call it before the port is added to a router.
+func (p *Port) SetNetworkNumberQuality(q bacnet.NetworkNumberQualityValue) {
+	p.dnetQuality = q
+}
+
+// NetworkNumberQuality returns how the port's network number was obtained.
+func (p *Port) NetworkNumberQuality() bacnet.NetworkNumberQualityValue {
+	return p.dnetQuality
 }
 
 func (p *Port) SetDatalinkPort(e linklayer.DatalinkPort) {
