@@ -812,6 +812,67 @@ func TestRouterWhatIsNetworkNumberQuality(t *testing.T) {
 	})
 }
 
+// The number another router reports for a port whose number is unknown goes
+// to the handler; the port keeps its placeholder.
+func TestRouterNetworkNumberHandler(t *testing.T) {
+	unknown, configured := newTestNet(t, 1, 10), newTestNet(t, 2, 20)
+	unknown.port.SetNetworkNumberQuality(bacnet.NetworkNumberUnknown)
+	type report struct {
+		port int
+		n    bacnet.NetworkNumber
+	}
+	reports := make(chan report, 8)
+	r := newTestRouter(t, unknown, configured)
+	r.SetNetworkNumberHandler(func(p *Port, n bacnet.NetworkNumber) { reports <- report{p.ID, n} })
+	r.Start()
+	t.Cleanup(r.Stop)
+	drain(unknown.rx)
+	drain(configured.rx)
+	expectNoReport := func(t *testing.T) {
+		t.Helper()
+		select {
+		case got := <-reports:
+			t.Errorf("unexpected report %+v", got)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+
+	t.Run("request broadcast on the port", func(t *testing.T) {
+		if err := r.RequestNetworkNumber(1); err != nil {
+			t.Fatal(err)
+		}
+		if w := expectNetMsg(t, unknown.rx, WhatIsNetworkNumber); w.IsDestPresent() || w.IsSourcePresent() {
+			t.Errorf("What-Is-Network-Number with DNET %v / SNET %v", w.Destination, w.Source)
+		}
+		expectNoNetMsg(t, configured.rx, WhatIsNetworkNumber)
+		if err := r.RequestNetworkNumber(9); !errors.Is(err, ErrUnknownPort) {
+			t.Errorf("RequestNetworkNumber(9) = %v, want ErrUnknownPort", err)
+		}
+	})
+	t.Run("configured answer reported", func(t *testing.T) {
+		unknown.send(t, NewNetworkNumberIsNPDU(5, true))
+		select {
+		case got := <-reports:
+			if got != (report{1, 5}) {
+				t.Errorf("report %+v, want port 1, network 5", got)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("no report")
+		}
+		if unknown.port.Dnet != 10 || unknown.port.NetworkNumberQuality() != bacnet.NetworkNumberUnknown {
+			t.Errorf("port changed to %d, quality %d", unknown.port.Dnet, unknown.port.NetworkNumberQuality())
+		}
+	})
+	t.Run("learned answer ignored", func(t *testing.T) {
+		unknown.send(t, NewNetworkNumberIsNPDU(6, false))
+		expectNoReport(t)
+	})
+	t.Run("not reported for a configured port", func(t *testing.T) {
+		configured.send(t, NewNetworkNumberIsNPDU(7, true))
+		expectNoReport(t)
+	})
+}
+
 func TestNPDUProprietaryMessageType(t *testing.T) {
 	n := NewNPDU().SetNetworkMessageType(0x80)
 	n.VendorID = 999

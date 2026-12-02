@@ -44,6 +44,37 @@ type RouterNetworkEntity struct {
 	// for an I-Am-Router-To-Network listing a network.
 	probeMu sync.Mutex
 	probes  map[bacnet.NetworkNumber][]chan<- bacnet.NetworkNumber
+
+	// onNetworkNumber is called with the number a router reports for a port
+	// whose number is unknown. Set before Start.
+	onNetworkNumber NetworkNumberHandler
+}
+
+// NetworkNumberHandler receives the network number another router reports,
+// with a Network-Number-Is flagged as configured, for port p, whose number is
+// unknown (see Port.SetNetworkNumberQuality). It runs on the goroutine that
+// receives the port's messages and must not block.
+//
+// The router does not change the port's number itself: Port.Dnet is the key
+// of the port's routes. A caller that wants to use the number builds the
+// router again with it.
+type NetworkNumberHandler func(p *Port, n bacnet.NetworkNumber)
+
+// SetNetworkNumberHandler sets the handler that receives the network numbers
+// reported for the ports whose number is unknown. Call it before Start.
+func (e *RouterNetworkEntity) SetNetworkNumberHandler(h NetworkNumberHandler) {
+	e.onNetworkNumber = h
+}
+
+// RequestNetworkNumber broadcasts What-Is-Network-Number on port portID. The
+// answers go to the NetworkNumberHandler.
+func (e *RouterNetworkEntity) RequestNetworkNumber(portID int) error {
+	for _, p := range e.portsSnapshot() {
+		if p.ID == portID {
+			return p.Broadcast(NewNPDU().SetNetworkMessageType(WhatIsNetworkNumber))
+		}
+	}
+	return fmt.Errorf("%w: %d", ErrUnknownPort, portID)
 }
 
 // RouterBusyTimeout is how long a route stays unavailable after its next hop
@@ -665,15 +696,22 @@ func (e *RouterNetworkEntity) handleNetworkLayerMessage(source *Port, sadr bacne
 		}
 		return source.Broadcast(NewNetworkNumberIsNPDU(source.Dnet, quality == bacnet.NetworkNumberConfigured))
 	case NetworkNumberIs:
-		n, _, err := parseNetworkNumberIs(npdu)
+		n, configured, err := parseNetworkNumberIs(npdu)
 		if err != nil {
 			return err
 		}
-		// Learning the number is not implemented yet: the port keeps its
-		// placeholder.
-		if n != source.Dnet && source.NetworkNumberQuality() == bacnet.NetworkNumberConfigured {
-			logger.Error("Network-Number-Is ", n, " from ", sadr, " on port ", source.ID,
-				", whose network number is configured as ", source.Dnet)
+		switch source.NetworkNumberQuality() {
+		case bacnet.NetworkNumberConfigured:
+			if n != source.Dnet {
+				logger.Error("Network-Number-Is ", n, " from ", sadr, " on port ", source.ID,
+					", whose network number is configured as ", source.Dnet)
+			}
+		case bacnet.NetworkNumberUnknown:
+			// Only a configured number is passed on: a number another
+			// device learned may itself come from a placeholder.
+			if configured && e.onNetworkNumber != nil {
+				e.onNetworkNumber(source, n)
+			}
 		}
 	default:
 		e.rejectUnknownMessage(source, sadr, npdu)
