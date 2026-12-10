@@ -2,6 +2,7 @@ package objectmodel
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -19,6 +20,10 @@ const DefaultPriority = 16
 // minimumOnOffPriority is reserved for the minimum on/off time algorithm and
 // cannot be written by clients (ASHRAE 135, 19.2.1.1).
 const minimumOnOffPriority = 6
+
+// ErrNotCommandable is returned when commanding an object created without a
+// Priority_Array.
+var ErrNotCommandable = errors.New("the object is not commandable")
 
 // CommandableProperty is implemented by the Present_Value of commandable
 // objects. WriteProperty and WritePropertyMultiple call CommandAt with the
@@ -420,4 +425,10 @@ func checkStates(numberOfStates uint) func(*encoding.Unsigned) error {
 		}
 		return nil
 	}
+}
+
+func newReal(v float32) *encoding.Real {
+	r := &encoding.Real{}
+	r.SetValue(v)
+	return r
 }

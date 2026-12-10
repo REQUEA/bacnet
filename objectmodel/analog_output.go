@@ -1,15 +1,9 @@
 package objectmodel
 
 import (
-	"errors"
-
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/internal/encoding"
 )
-
-// ErrNotCommandable is returned when commanding an object created without a
-// Priority_Array.
-var ErrNotCommandable = errors.New("the object is not commandable")
 
 // AnalogOutputObject implements the BACnet Analog Output object type. Its
 // Present_Value is commanded: clients write it with a priority, and it is
@@ -62,52 +56,3 @@ func (ao *AnalogOutputObject) CurrentCommandPriority() uint { return ao.cmd.curr
 // Present_Value by a command, a relinquish or a new Relinquish_Default. It
 // runs on the goroutine that made the change, without locks held.
 func (ao *AnalogOutputObject) OnPresentValueChange(f func()) { ao.cmd.setOnChange(f) }
-
-// NewCommandableAnalogValueObject creates an Analog Value whose Present_Value
-// is commanded, like an Analog Output's.
-func NewCommandableAnalogValueObject(
-	instanceID uint32,
-	name string,
-	units bacnet.Unit,
-	relinquishDefault float32,
-) *AnalogValueObject {
-	av := NewAnalogValueObject(instanceID, name, units)
-	av.cmd = newCommandable(newReal(relinquishDefault), nil)
-	makeCommandable(av.ObjectBase, av.cmd)
-	return av
-}
-
-// Command commands v at priority. It returns ErrNotCommandable if the object
-// was not created with NewCommandableAnalogValueObject.
-func (av *AnalogValueObject) Command(v float32, priority uint) error {
-	if av.cmd == nil {
-		return ErrNotCommandable
-	}
-	r := newReal(v)
-	return av.cmd.command(&r, priority)
-}
-
-// Relinquish releases the command at priority.
-func (av *AnalogValueObject) Relinquish(priority uint) error {
-	if av.cmd == nil {
-		return ErrNotCommandable
-	}
-	return av.cmd.command(nil, priority)
-}
-
-// OnPresentValueChange registers f, called after each change of
-// Present_Value of a commandable Analog Value. See
-// AnalogOutputObject.OnPresentValueChange.
-func (av *AnalogValueObject) OnPresentValueChange(f func()) error {
-	if av.cmd == nil {
-		return ErrNotCommandable
-	}
-	av.cmd.setOnChange(f)
-	return nil
-}
-
-func newReal(v float32) *encoding.Real {
-	r := &encoding.Real{}
-	r.SetValue(v)
-	return r
-}
