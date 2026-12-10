@@ -33,7 +33,9 @@ func (av *AnalogValueObject) GetPresentValue() float32 {
 }
 
 // SetPresentValue sets Present_Value, or commands v at DefaultPriority if the
-// object is commandable.
+// object is commandable. A commandable object's Present_Value then stays
+// that of any higher priority commanded: use Command to command at a chosen
+// priority.
 func (av *AnalogValueObject) SetPresentValue(v float32) {
 	r := &encoding.Real{}
 	r.SetValue(v)

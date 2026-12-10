@@ -28,8 +28,9 @@ type Object interface {
 	base() *ObjectBase
 }
 
-// PresentValueSetter is implemented by BACnet objects that expose a writable
-// float32 present value (e.g. AnalogInput, AnalogValue, AnalogOutput, …).
+// PresentValueSetter is implemented by the objects with a float32
+// Present_Value set by the application: Analog Input and Analog Value. Analog
+// Output is commanded with Command instead.
 type PresentValueSetter interface {
 	SetPresentValue(float32)
 }
