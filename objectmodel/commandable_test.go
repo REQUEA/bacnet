@@ -241,3 +241,42 @@ func TestCommandableAnalogValue(t *testing.T) {
 		t.Errorf("Command on a plain Analog Value: %v", err)
 	}
 }
+
+func TestCommandableIntegerValue(t *testing.T) {
+	iv := NewCommandableIntegerValueObject(1, "Count", bacnet.NoUnits, -5)
+	if iv.GetPresentValue() != -5 {
+		t.Fatalf("present value %v, want relinquish default -5", iv.GetPresentValue())
+	}
+	changed := false
+	if err := iv.OnPresentValueChange(func() { changed = true }); err != nil {
+		t.Fatal(err)
+	}
+	iv.SetPresentValue(7) // commands at 16
+	pv := iv.GetProperty(bacnet.PresentValue).(CommandableProperty)
+	wantAccessError(t, pv.CommandAt(marshalOf(t, newReal(1)), 9), bacnet.PropertyError, bacnet.InvalidDataType)
+	if err := pv.CommandAt(marshalOf(t, newInteger(-12)), 9); err != nil {
+		t.Fatal(err)
+	}
+	if iv.GetPresentValue() != -12 || iv.cmd.currentPriority() != 9 || !changed {
+		t.Errorf("present value %v at %d (changed %v), want -12 at 9",
+			iv.GetPresentValue(), iv.cmd.currentPriority(), changed)
+	}
+	if err := pv.CommandAt([]byte{0x00}, 9); err != nil { // NULL relinquishes
+		t.Fatal(err)
+	}
+	if iv.GetPresentValue() != 7 {
+		t.Errorf("present value %v, want 7 from priority 16", iv.GetPresentValue())
+	}
+	_ = iv.Relinquish(16)
+	if iv.GetPresentValue() != -5 {
+		t.Errorf("present value %v, want relinquish default -5", iv.GetPresentValue())
+	}
+
+	plain := NewIntegerValueObject(2, "Plain", 0, bacnet.NoUnits)
+	if err := plain.Command(1, 8); !errors.Is(err, ErrNotCommandable) {
+		t.Errorf("Command on a plain Integer Value: %v", err)
+	}
+	if plain.GetProperty(bacnet.PriorityArray) != nil {
+		t.Error("plain Integer Value has a Priority_Array")
+	}
+}

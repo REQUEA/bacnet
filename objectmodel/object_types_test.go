@@ -52,6 +52,8 @@ func TestRequiredProperties(t *testing.T) {
 	}{
 		{objectmodel.NewAnalogOutputObject(1, "AO", bacnet.Percent, 0), cat(status, command, []bacnet.PropertyIdentifier{bacnet.Units})},
 		{objectmodel.NewCommandableAnalogValueObject(1, "AV", bacnet.Percent, 0), cat(status, command, []bacnet.PropertyIdentifier{bacnet.Units})},
+		{objectmodel.NewIntegerValueObject(1, "IV", 0, bacnet.NoUnits), cat(status, []bacnet.PropertyIdentifier{bacnet.Units})},
+		{objectmodel.NewCommandableIntegerValueObject(1, "IV", bacnet.NoUnits, 0), cat(status, command, []bacnet.PropertyIdentifier{bacnet.Units})},
 		{objectmodel.NewBinaryInputObject(1, "BI"), cat(status, []bacnet.PropertyIdentifier{bacnet.Polarity})},
 		{objectmodel.NewBinaryOutputObject(1, "BO", bacnet.BinaryInactive), cat(status, command, []bacnet.PropertyIdentifier{bacnet.Polarity})},
 		{objectmodel.NewBinaryValueObject(1, "BV"), status},
