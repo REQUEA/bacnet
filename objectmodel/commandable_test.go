@@ -280,3 +280,45 @@ func TestCommandableIntegerValue(t *testing.T) {
 		t.Error("plain Integer Value has a Priority_Array")
 	}
 }
+
+func TestCommandablePositiveIntegerValue(t *testing.T) {
+	pv := NewCommandablePositiveIntegerValueObject(1, "Speed", bacnet.RevolutionsPerMinute, 1500)
+	if pv.GetPresentValue() != 1500 {
+		t.Fatalf("present value %v, want relinquish default 1500", pv.GetPresentValue())
+	}
+	changed := false
+	if err := pv.OnPresentValueChange(func() { changed = true }); err != nil {
+		t.Fatal(err)
+	}
+	pv.SetPresentValue(1200) // commands at 16
+	prop := pv.GetProperty(bacnet.PresentValue).(CommandableProperty)
+	wantAccessError(t, prop.CommandAt(marshalOf(t, newInteger(-1)), 9), bacnet.PropertyError, bacnet.InvalidDataType)
+	if err := prop.CommandAt(marshalOf(t, newUnsigned(3000)), 9); err != nil {
+		t.Fatal(err)
+	}
+	if pv.GetPresentValue() != 3000 || pv.cmd.currentPriority() != 9 || !changed {
+		t.Errorf("present value %v at %d (changed %v), want 3000 at 9",
+			pv.GetPresentValue(), pv.cmd.currentPriority(), changed)
+	}
+	if err := prop.CommandAt([]byte{0x00}, 9); err != nil { // NULL relinquishes
+		t.Fatal(err)
+	}
+	if pv.GetPresentValue() != 1200 {
+		t.Errorf("present value %v, want 1200 from priority 16", pv.GetPresentValue())
+	}
+	_ = pv.Relinquish(16)
+	if pv.GetPresentValue() != 1500 {
+		t.Errorf("present value %v, want relinquish default 1500", pv.GetPresentValue())
+	}
+
+	plain := NewPositiveIntegerValueObject(2, "Plain", 7, bacnet.NoUnits)
+	if plain.GetPresentValue() != 7 {
+		t.Errorf("plain present value %v, want 7", plain.GetPresentValue())
+	}
+	if err := plain.Command(1, 8); !errors.Is(err, ErrNotCommandable) {
+		t.Errorf("Command on a plain Positive Integer Value: %v", err)
+	}
+	if plain.GetProperty(bacnet.PriorityArray) != nil {
+		t.Error("plain Positive Integer Value has a Priority_Array")
+	}
+}

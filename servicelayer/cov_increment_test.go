@@ -44,6 +44,11 @@ func TestCOVIncrementOfObject(t *testing.T) {
 			unsigned(5), []encoding.Marshalable{integer(4), integer(-5), integer(-1), integer(-10)},
 			[]bool{false, true, false, true},
 		},
+		{
+			"Positive Integer Value", objectmodel.NewPositiveIntegerValueObject(1, "PIV", 0, bacnet.NoUnits), bacnet.PositiveIntegerValue,
+			unsigned(5), []encoding.Marshalable{unsigned(4), unsigned(5), unsigned(9), unsigned(10)},
+			[]bool{false, true, false, true},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			client, server, serverAddr := makeLoopbackPair(t)

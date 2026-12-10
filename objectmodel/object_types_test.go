@@ -17,6 +17,7 @@ func TestNewObjectTypesSupported(t *testing.T) {
 		objectmodel.NewMultiStateInputObject(1, "MSI", []string{"a"}),
 		objectmodel.NewMultiStateOutputObject(1, "MSO", []string{"a"}, 1),
 		objectmodel.NewMultiStateValueObject(1, "MSV", []string{"a"}),
+		objectmodel.NewPositiveIntegerValueObject(1, "PIV", 0, bacnet.NoUnits),
 	}
 	for _, o := range objs {
 		if err := db.AddObject(dev, o); err != nil {
@@ -26,6 +27,7 @@ func TestNewObjectTypesSupported(t *testing.T) {
 	for _, ot := range []bacnet.ObjectType{
 		bacnet.AnalogOutput, bacnet.BinaryInput, bacnet.BinaryOutput, bacnet.BinaryValue,
 		bacnet.MultiStateInput, bacnet.MultiStateOutput, bacnet.MultiStateValue,
+		bacnet.PositiveIntegerValue,
 	} {
 		if !objectTypeSupported(t, dev, ot) {
 			t.Errorf("%v not in Protocol_Object_Types_Supported", ot)
@@ -54,6 +56,8 @@ func TestRequiredProperties(t *testing.T) {
 		{objectmodel.NewCommandableAnalogValueObject(1, "AV", bacnet.Percent, 0), cat(status, command, []bacnet.PropertyIdentifier{bacnet.Units})},
 		{objectmodel.NewIntegerValueObject(1, "IV", 0, bacnet.NoUnits), cat(status, []bacnet.PropertyIdentifier{bacnet.Units})},
 		{objectmodel.NewCommandableIntegerValueObject(1, "IV", bacnet.NoUnits, 0), cat(status, command, []bacnet.PropertyIdentifier{bacnet.Units})},
+		{objectmodel.NewPositiveIntegerValueObject(1, "PIV", 0, bacnet.NoUnits), cat(status, []bacnet.PropertyIdentifier{bacnet.Units})},
+		{objectmodel.NewCommandablePositiveIntegerValueObject(1, "PIV", bacnet.NoUnits, 0), cat(status, command, []bacnet.PropertyIdentifier{bacnet.Units})},
 		{objectmodel.NewBinaryInputObject(1, "BI"), cat(status, []bacnet.PropertyIdentifier{bacnet.Polarity})},
 		{objectmodel.NewBinaryOutputObject(1, "BO", bacnet.BinaryInactive), cat(status, command, []bacnet.PropertyIdentifier{bacnet.Polarity})},
 		{objectmodel.NewBinaryValueObject(1, "BV"), status},
