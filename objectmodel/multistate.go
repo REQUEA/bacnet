@@ -94,6 +94,28 @@ func (mo *MultiStateOutputObject) SetFeedbackValue(state uint) error {
 // Present_Value. See AnalogOutputObject.OnPresentValueChange.
 func (mo *MultiStateOutputObject) OnPresentValueChange(f func()) { mo.cmd.setOnChange(f) }
 
+// SetWriteCheck registers f, which vets the writes of clients to
+// Present_Value and Relinquish_Default. See WriteCheck.
+func (mo *MultiStateOutputObject) SetWriteCheck(f WriteCheck) { mo.cmd.setWriteCheck(f) }
+
+// PrioritySlots returns the Priority_Array: the value commanded at each
+// priority, from 1, nil where none is.
+func (mo *MultiStateOutputObject) PrioritySlots() [16]*uint {
+	return prioritySlots(mo.cmd, func(x *encoding.Unsigned) uint { return uint(x.Value()) })
+}
+
+// RelinquishDefault returns Relinquish_Default.
+func (mo *MultiStateOutputObject) RelinquishDefault() uint {
+	x := mo.cmd.relinquishDefault()
+	return uint(x.Value())
+}
+
+// SetRelinquishDefault sets Relinquish_Default, Present_Value when no
+// priority is commanded. The write check does not vet it.
+func (mo *MultiStateOutputObject) SetRelinquishDefault(v uint) error {
+	return mo.cmd.setRelinquishDefault(newUnsigned(v))
+}
+
 // MultiStateValueObject implements the BACnet Multi-state Value object type.
 // NewCommandableMultiStateValueObject creates one whose Present_Value is
 // commanded.
@@ -160,6 +182,46 @@ func (mv *MultiStateValueObject) OnPresentValueChange(f func()) error {
 	}
 	mv.cmd.setOnChange(f)
 	return nil
+}
+
+// SetWriteCheck registers f, which vets the writes of clients to
+// Present_Value and Relinquish_Default of a commandable object. See
+// WriteCheck. It returns ErrNotCommandable if the object is not commandable.
+func (mv *MultiStateValueObject) SetWriteCheck(f WriteCheck) error {
+	if mv.cmd == nil {
+		return ErrNotCommandable
+	}
+	mv.cmd.setWriteCheck(f)
+	return nil
+}
+
+// PrioritySlots returns the Priority_Array of a commandable object: the
+// value commanded at each priority, from 1, nil where none is.
+func (mv *MultiStateValueObject) PrioritySlots() ([16]*uint, error) {
+	if mv.cmd == nil {
+		return [16]*uint{}, ErrNotCommandable
+	}
+	return prioritySlots(mv.cmd, func(x *encoding.Unsigned) uint { return uint(x.Value()) }), nil
+}
+
+// RelinquishDefault returns Relinquish_Default of a commandable object.
+func (mv *MultiStateValueObject) RelinquishDefault() (uint, error) {
+	if mv.cmd == nil {
+		var zero uint
+		return zero, ErrNotCommandable
+	}
+	x := mv.cmd.relinquishDefault()
+	return uint(x.Value()), nil
+}
+
+// SetRelinquishDefault sets Relinquish_Default of a commandable object,
+// Present_Value when no priority is commanded. The write check does not vet
+// it.
+func (mv *MultiStateValueObject) SetRelinquishDefault(v uint) error {
+	if mv.cmd == nil {
+		return ErrNotCommandable
+	}
+	return mv.cmd.setRelinquishDefault(newUnsigned(v))
 }
 
 // addStates adds Number_Of_States and State_Text.

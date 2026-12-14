@@ -87,6 +87,46 @@ func (iv *IntegerValueObject) OnPresentValueChange(f func()) error {
 	return nil
 }
 
+// SetWriteCheck registers f, which vets the writes of clients to
+// Present_Value and Relinquish_Default of a commandable object. See
+// WriteCheck. It returns ErrNotCommandable if the object is not commandable.
+func (iv *IntegerValueObject) SetWriteCheck(f WriteCheck) error {
+	if iv.cmd == nil {
+		return ErrNotCommandable
+	}
+	iv.cmd.setWriteCheck(f)
+	return nil
+}
+
+// PrioritySlots returns the Priority_Array of a commandable object: the
+// value commanded at each priority, from 1, nil where none is.
+func (iv *IntegerValueObject) PrioritySlots() ([16]*int32, error) {
+	if iv.cmd == nil {
+		return [16]*int32{}, ErrNotCommandable
+	}
+	return prioritySlots(iv.cmd, func(x *encoding.Integer) int32 { return x.Value() }), nil
+}
+
+// RelinquishDefault returns Relinquish_Default of a commandable object.
+func (iv *IntegerValueObject) RelinquishDefault() (int32, error) {
+	if iv.cmd == nil {
+		var zero int32
+		return zero, ErrNotCommandable
+	}
+	x := iv.cmd.relinquishDefault()
+	return x.Value(), nil
+}
+
+// SetRelinquishDefault sets Relinquish_Default of a commandable object,
+// Present_Value when no priority is commanded. The write check does not vet
+// it.
+func (iv *IntegerValueObject) SetRelinquishDefault(v int32) error {
+	if iv.cmd == nil {
+		return ErrNotCommandable
+	}
+	return iv.cmd.setRelinquishDefault(newInteger(v))
+}
+
 func newInteger(v int32) *encoding.Integer {
 	i := &encoding.Integer{}
 	i.SetValue(v)

@@ -22,6 +22,7 @@ ObjectDatabase                one per stack (one per virtual device in a gateway
 - [Properties](#properties)
 - [Function-backed properties](#function-backed-properties)
 - [Slow and sleeping field devices](#slow-and-sleeping-field-devices)
+- [Commandable objects](#commandable-objects)
 - [Errors returned to clients](#errors-returned-to-clients)
 - [Defining your own object types](#defining-your-own-object-types)
 - [Database_Revision](#database_revision)
@@ -276,6 +277,56 @@ The Present_Value of commandable objects (outputs, and values created with
 `NewCommandable...`) needs none of this: a write changes the priority array
 at once, and `OnPresentValueChange` tells the application, which commands
 the field device when it can.
+
+## Commandable objects
+
+The outputs (Analog, Binary and Multi-state Output) are always commandable,
+and the values (Analog, Binary, Multi-state, Integer and Positive Integer
+Value) are commandable when created with `NewCommandable...`. They have a
+Priority_Array, a Relinquish_Default and a Current_Command_Priority
+(clause 19.2).
+
+```go
+valve := objectmodel.NewAnalogOutputObject(1, "Valve", bacnet.Percent, 0)
+_ = valve.SetPresentValueLimits(0, 100)           // Min_Pres_Value, Max_Pres_Value
+valve.SetWriteCheck(func(w objectmodel.ClientWrite) error {
+    if !pilotingEnabled() {
+        return objectmodel.NewAccessError(bacnet.PropertyError, bacnet.WriteAccessDenied, nil)
+    }
+    return nil
+})
+valve.OnPresentValueChange(func() { field.SetValve(valve.GetPresentValue()) })
+```
+
+- WriteProperty and WritePropertyMultiple command Present_Value at the
+  request's priority, 16 if it has none. A NULL relinquishes that priority.
+  Priority 6 is refused with WriteAccessDenied.
+- `Command(v, priority)` and `Relinquish(priority)` command the object from
+  the application. `SetPresentValue` commands at priority 16.
+- `OnPresentValueChange` is called when the effective Present_Value changes:
+  a command at the highest active priority, a relinquish, or a new
+  Relinquish_Default. A command below the active priority does not call it. It
+  runs on the goroutine that made the change, without locks held.
+- `SetWriteCheck` registers a check of the writes of clients, Present_Value
+  and Relinquish_Default, before anything changes. The `ClientWrite` it gets
+  gives the property, the priority (0 for Relinquish_Default) and whether the
+  write is a relinquish. An error refuses the write: the client gets the
+  class and code of an `*AccessError`, and WriteAccessDenied for any other
+  error. Application calls are not checked. The priority is checked first, so
+  a write at priority 6 or out of 1..16 never reaches the check.
+- `SetPresentValueLimits(lo, hi)` (Analog Output, commandable Analog Value)
+  adds Min_Pres_Value and Max_Pres_Value, read-only for clients. A value out
+  of range, NaN included, is refused with ValueOutOfRange, whether a client or
+  the application commands it, and Relinquish_Default must be in range too. It
+  fails, changing nothing, if Relinquish_Default or a commanded value is out
+  of the new range.
+- `PrioritySlots()` returns the 16 slots, nil where a priority is not
+  commanded. `RelinquishDefault()` and `SetRelinquishDefault(v)` read and set
+  Relinquish_Default. With `Command`, they let the application keep the
+  priority array across restarts: restore the slots before registering
+  `OnPresentValueChange`, so that the restore calls nothing.
+- On the values, these methods return `ErrNotCommandable` when the object is
+  not commandable.
 
 ## Errors returned to clients
 
