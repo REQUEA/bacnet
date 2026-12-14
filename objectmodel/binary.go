@@ -70,6 +70,28 @@ func (bo *BinaryOutputObject) CurrentCommandPriority() uint { return bo.cmd.curr
 // Present_Value. See AnalogOutputObject.OnPresentValueChange.
 func (bo *BinaryOutputObject) OnPresentValueChange(f func()) { bo.cmd.setOnChange(f) }
 
+// SetWriteCheck registers f, which vets the writes of clients to
+// Present_Value and Relinquish_Default. See WriteCheck.
+func (bo *BinaryOutputObject) SetWriteCheck(f WriteCheck) { bo.cmd.setWriteCheck(f) }
+
+// PrioritySlots returns the Priority_Array: the value commanded at each
+// priority, from 1, nil where none is.
+func (bo *BinaryOutputObject) PrioritySlots() [16]*bacnet.BinaryPV {
+	return prioritySlots(bo.cmd, func(x *encoding.Enumerated) bacnet.BinaryPV { return bacnet.BinaryPV(x.Value()) })
+}
+
+// RelinquishDefault returns Relinquish_Default.
+func (bo *BinaryOutputObject) RelinquishDefault() bacnet.BinaryPV {
+	x := bo.cmd.relinquishDefault()
+	return bacnet.BinaryPV(x.Value())
+}
+
+// SetRelinquishDefault sets Relinquish_Default, Present_Value when no
+// priority is commanded. The write check does not vet it.
+func (bo *BinaryOutputObject) SetRelinquishDefault(v bacnet.BinaryPV) error {
+	return bo.cmd.setRelinquishDefault(encoding.NewEnumerated(uint32(v)))
+}
+
 // SetFeedbackValue sets Feedback_Value, the actual state of the output, and
 // evaluates the COMMAND_FAILURE algorithm of intrinsic reporting. The
 // property is added by the first call.
@@ -146,6 +168,46 @@ func (bv *BinaryValueObject) OnPresentValueChange(f func()) error {
 	}
 	bv.cmd.setOnChange(f)
 	return nil
+}
+
+// SetWriteCheck registers f, which vets the writes of clients to
+// Present_Value and Relinquish_Default of a commandable object. See
+// WriteCheck. It returns ErrNotCommandable if the object is not commandable.
+func (bv *BinaryValueObject) SetWriteCheck(f WriteCheck) error {
+	if bv.cmd == nil {
+		return ErrNotCommandable
+	}
+	bv.cmd.setWriteCheck(f)
+	return nil
+}
+
+// PrioritySlots returns the Priority_Array of a commandable object: the
+// value commanded at each priority, from 1, nil where none is.
+func (bv *BinaryValueObject) PrioritySlots() ([16]*bacnet.BinaryPV, error) {
+	if bv.cmd == nil {
+		return [16]*bacnet.BinaryPV{}, ErrNotCommandable
+	}
+	return prioritySlots(bv.cmd, func(x *encoding.Enumerated) bacnet.BinaryPV { return bacnet.BinaryPV(x.Value()) }), nil
+}
+
+// RelinquishDefault returns Relinquish_Default of a commandable object.
+func (bv *BinaryValueObject) RelinquishDefault() (bacnet.BinaryPV, error) {
+	if bv.cmd == nil {
+		var zero bacnet.BinaryPV
+		return zero, ErrNotCommandable
+	}
+	x := bv.cmd.relinquishDefault()
+	return bacnet.BinaryPV(x.Value()), nil
+}
+
+// SetRelinquishDefault sets Relinquish_Default of a commandable object,
+// Present_Value when no priority is commanded. The write check does not vet
+// it.
+func (bv *BinaryValueObject) SetRelinquishDefault(v bacnet.BinaryPV) error {
+	if bv.cmd == nil {
+		return ErrNotCommandable
+	}
+	return bv.cmd.setRelinquishDefault(encoding.NewEnumerated(uint32(v)))
 }
 
 // newBinaryProperty returns a writable binary Present_Value, inactive.

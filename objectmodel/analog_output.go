@@ -56,3 +56,36 @@ func (ao *AnalogOutputObject) CurrentCommandPriority() uint { return ao.cmd.curr
 // Present_Value by a command, a relinquish or a new Relinquish_Default. It
 // runs on the goroutine that made the change, without locks held.
 func (ao *AnalogOutputObject) OnPresentValueChange(f func()) { ao.cmd.setOnChange(f) }
+
+// SetWriteCheck registers f, which vets the writes of clients to
+// Present_Value and Relinquish_Default. See WriteCheck.
+func (ao *AnalogOutputObject) SetWriteCheck(f WriteCheck) { ao.cmd.setWriteCheck(f) }
+
+// PrioritySlots returns the Priority_Array: the value commanded at each
+// priority, from 1, nil where none is.
+func (ao *AnalogOutputObject) PrioritySlots() [16]*float32 {
+	return prioritySlots(ao.cmd, func(x *encoding.Real) float32 { return x.Value() })
+}
+
+// RelinquishDefault returns Relinquish_Default.
+func (ao *AnalogOutputObject) RelinquishDefault() float32 {
+	x := ao.cmd.relinquishDefault()
+	return x.Value()
+}
+
+// SetRelinquishDefault sets Relinquish_Default, Present_Value when no
+// priority is commanded. The write check does not vet it.
+func (ao *AnalogOutputObject) SetRelinquishDefault(v float32) error {
+	return ao.cmd.setRelinquishDefault(newReal(v))
+}
+
+// SetPresentValueLimits sets Min_Pres_Value and Max_Pres_Value, the range
+// Present_Value can be commanded within, Relinquish_Default included. A value
+// out of range is refused with PropertyError/ValueOutOfRange, whether a
+// client or the application commands it. The first call adds the two
+// properties, read-only for clients. It fails, changing nothing, if lo > hi,
+// either is NaN, or Relinquish_Default or a value commanded is out of
+// range.
+func (ao *AnalogOutputObject) SetPresentValueLimits(lo, hi float32) error {
+	return setPresentValueLimits(ao.ObjectBase, ao.cmd, lo, hi)
+}

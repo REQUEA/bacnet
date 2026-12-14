@@ -34,6 +34,29 @@ type CommandableProperty interface {
 	CommandAt(data []byte, priority uint) error
 }
 
+// ClientWrite is a client's write to a commandable object, as its write
+// check sees it (SetWriteCheck), before anything changes.
+type ClientWrite struct {
+	// Property is PresentValue or RelinquishDefault.
+	Property bacnet.PropertyIdentifier
+	// Priority is the priority of a Present_Value write (1..16), 0 for a
+	// Relinquish_Default write.
+	Priority uint
+	// Relinquish is true for a NULL written to Present_Value.
+	Relinquish bool
+}
+
+// WriteCheck vets the writes of clients to Present_Value and
+// Relinquish_Default of a commandable object: WriteProperty and
+// WritePropertyMultiple. An error refuses the write and nothing changes. The
+// client gets the class and code of an *AccessError, and WriteAccessDenied
+// for any other error. The application's own calls (Command, Relinquish,
+// SetPresentValue, SetRelinquishDefault) are not vetted.
+//
+// It runs on the goroutine handling the request, without locks held: it must
+// not block.
+type WriteCheck func(ClientWrite) error
+
 // commandable holds the Priority_Array and Relinquish_Default of a
 // commandable object, from which its Present_Value follows: the value at the
 // highest priority (lowest number) commanded, or Relinquish_Default if none
@@ -45,6 +68,7 @@ type commandable[T encoding.Marshalable] struct {
 	relinquish T
 	check      func(T) error // value check, nil if any value of T is valid
 	onChange   func()
+	vetWrite   WriteCheck // vets client writes, nil to accept them all
 }
 
 func newCommandable[T encoding.Marshalable](relinquishDefault T, check func(T) error) *commandable[T] {
@@ -99,12 +123,12 @@ func (c *commandable[T]) command(v *T, priority uint) error {
 	if err := checkPriority(priority); err != nil {
 		return err
 	}
-	if v != nil && c.check != nil {
-		if err := c.check(*v); err != nil {
-			return err
-		}
-	}
 	return c.change(func() error {
+		if v != nil && c.check != nil {
+			if err := c.check(*v); err != nil {
+				return err
+			}
+		}
 		if v == nil {
 			var zero T
 			c.slots[priority-1], c.set[priority-1] = zero, false
@@ -115,12 +139,17 @@ func (c *commandable[T]) command(v *T, priority uint) error {
 	})
 }
 
-// commandAt decodes an application-tagged value, or NULL, and commands it.
+// commandAt decodes an application-tagged value written by a client, or
+// NULL, has the write check vet it, and commands it.
 func (c *commandable[T]) commandAt(data []byte, priority uint) error {
 	if err := checkPriority(priority); err != nil {
 		return err
 	}
-	if encoding.IsNull(data) {
+	relinquish := encoding.IsNull(data)
+	if err := c.vet(ClientWrite{Property: bacnet.PresentValue, Priority: priority, Relinquish: relinquish}); err != nil {
+		return err
+	}
+	if relinquish {
 		if len(data) != 1 {
 			return NewAccessError(bacnet.PropertyError, bacnet.InvalidDataType, nil)
 		}
@@ -134,15 +163,78 @@ func (c *commandable[T]) commandAt(data []byte, priority uint) error {
 }
 
 func (c *commandable[T]) setRelinquishDefault(v T) error {
-	if c.check != nil {
-		if err := c.check(v); err != nil {
-			return err
-		}
-	}
 	return c.change(func() error {
+		if c.check != nil {
+			if err := c.check(v); err != nil {
+				return err
+			}
+		}
 		c.relinquish = v
 		return nil
 	})
+}
+
+func (c *commandable[T]) relinquishDefault() T {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.relinquish
+}
+
+// setCheck replaces the value check. It fails, changing nothing, if
+// Relinquish_Default or a value commanded does not pass the new check.
+func (c *commandable[T]) setCheck(check func(T) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if check != nil {
+		if err := check(c.relinquish); err != nil {
+			return fmt.Errorf("relinquish default: %w", err)
+		}
+		for i := range priorityLevels {
+			if c.set[i] {
+				if err := check(c.slots[i]); err != nil {
+					return fmt.Errorf("priority %d: %w", i+1, err)
+				}
+			}
+		}
+	}
+	c.check = check
+	return nil
+}
+
+func (c *commandable[T]) setWriteCheck(f WriteCheck) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.vetWrite = f
+}
+
+// vet has the write check vet a client write. A refusal is an AccessError,
+// WriteAccessDenied unless the check chose another.
+func (c *commandable[T]) vet(w ClientWrite) error {
+	c.mu.Lock()
+	f := c.vetWrite
+	c.mu.Unlock()
+	if f == nil {
+		return nil
+	}
+	if err := f(w); err != nil {
+		return asAccessError(err, bacnet.PropertyError, bacnet.WriteAccessDenied)
+	}
+	return nil
+}
+
+// prioritySlots returns the 16 slots of the Priority_Array, nil where a
+// priority is not commanded, each converted by conv.
+func prioritySlots[T encoding.Marshalable, V any](c *commandable[T], conv func(T) V) [priorityLevels]*V {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var result [priorityLevels]*V
+	for i := range priorityLevels {
+		if c.set[i] {
+			v := conv(c.slots[i])
+			result[i] = &v
+		}
+	}
+	return result
 }
 
 func (c *commandable[T]) setOnChange(f func()) {
@@ -310,7 +402,12 @@ func (p *relinquishDefault[T]) MarshalValue() ([]byte, error) {
 	return p.c.relinquish.MarshalPrimitive()
 }
 
+// UnmarshalValue sets the value a client writes, once the write check
+// accepts it.
 func (p *relinquishDefault[T]) UnmarshalValue(data []byte) error {
+	if err := p.c.vet(ClientWrite{Property: bacnet.RelinquishDefault}); err != nil {
+		return err
+	}
 	v, err := decodeValue[T](data)
 	if err != nil {
 		return err
@@ -431,4 +528,32 @@ func newReal(v float32) *encoding.Real {
 	r := &encoding.Real{}
 	r.SetValue(v)
 	return r
+}
+
+// --- Present_Value limits ---
+
+// setPresentValueLimits gives a commandable analog object Min_Pres_Value and
+// Max_Pres_Value, read-only, and makes them the value check of c.
+func setPresentValueLimits(o *ObjectBase, c *commandable[*encoding.Real], lo, hi float32) error {
+	if math.IsNaN(float64(lo)) || math.IsNaN(float64(hi)) || lo > hi {
+		return fmt.Errorf("present value limits %v..%v", lo, hi)
+	}
+	if err := c.setCheck(checkRange(lo, hi)); err != nil {
+		return err
+	}
+	if err := o.SetProperty(bacnet.MinPresValue, NewRealProperty(true, lo)); err != nil {
+		return err
+	}
+	return o.SetProperty(bacnet.MaxPresValue, NewRealProperty(true, hi))
+}
+
+// checkRange refuses a REAL outside lo..hi, NaN included.
+func checkRange(lo, hi float32) func(*encoding.Real) error {
+	return func(v *encoding.Real) error {
+		if !(v.Value() >= lo && v.Value() <= hi) {
+			return NewAccessError(bacnet.PropertyError, bacnet.ValueOutOfRange,
+				fmt.Errorf("%v out of %v..%v", v.Value(), lo, hi))
+		}
+		return nil
+	}
 }

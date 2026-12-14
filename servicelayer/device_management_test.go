@@ -142,6 +142,54 @@ func TestWritePropertyMultiplePriority(t *testing.T) {
 	}
 }
 
+func TestWritePropertyWriteCheck(t *testing.T) {
+	sh, mock, ao := setupOutput(t)
+	var seen []objectmodel.ClientWrite
+	ao.SetWriteCheck(func(w objectmodel.ClientWrite) error {
+		seen = append(seen, w)
+		return errors.New("piloting disabled")
+	})
+
+	writeAt(sh, 1, realBytes(60), 9)
+	expectError(t, mock, bacnet.PropertyError, bacnet.WriteAccessDenied)
+	writeAt(sh, 2, []byte{0x00}, 0)
+	expectError(t, mock, bacnet.PropertyError, bacnet.WriteAccessDenied)
+	injectAndWait(sh, buildConfirmedServiceAPDU(3, bacnet.ConfirmedServiceChoiceWriteProperty,
+		buildWritePropertyBytes(uint16(bacnet.AnalogOutput), 1, uint32(bacnet.RelinquishDefault), realBytes(10))))
+	expectError(t, mock, bacnet.PropertyError, bacnet.WriteAccessDenied)
+
+	want := []objectmodel.ClientWrite{
+		{Property: bacnet.PresentValue, Priority: 9},
+		{Property: bacnet.PresentValue, Priority: 16, Relinquish: true},
+		{Property: bacnet.RelinquishDefault},
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("check saw %+v, want %+v", seen, want)
+	}
+	for i := range want {
+		if seen[i] != want[i] {
+			t.Errorf("write %d seen as %+v, want %+v", i, seen[i], want[i])
+		}
+	}
+	if ao.CurrentCommandPriority() != 0 || ao.RelinquishDefault() != 0 {
+		t.Errorf("refused writes applied: priority %d, relinquish default %v", ao.CurrentCommandPriority(), ao.RelinquishDefault())
+	}
+
+	// The same through WritePropertyMultiple.
+	pv := WritePropertyValue{Value: encoding.NewAbstract(realBytes(75))}
+	pv.PropertyIdentifier.SetValue(uint32(bacnet.PresentValue))
+	spec := WriteAccessSpec{ListOfProperties: []WritePropertyValue{pv}}
+	spec.ObjectIdentifier.SetFromValues(uint16(bacnet.AnalogOutput), 1)
+	req := WritePropertyMultipleRequest{WriteAccessSpecs: []WriteAccessSpec{spec}}
+	injectAndWait(sh, buildConfirmedServiceAPDU(4, bacnet.ConfirmedServiceChoiceWritePropertyMultiple, marshalRequest(t, &req)))
+	if pdu := lastPDU(t, mock); pdu[0]&0xF0 != 0x50 {
+		t.Errorf("WritePropertyMultiple: expected an Error PDU, got % x", pdu)
+	}
+	if ao.CurrentCommandPriority() != 0 {
+		t.Error("refused WritePropertyMultiple applied")
+	}
+}
+
 func TestReadPriorityArrayElement(t *testing.T) {
 	sh, mock, ao := setupOutput(t)
 	_ = ao.Command(33, 8)

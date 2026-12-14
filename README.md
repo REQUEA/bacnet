@@ -174,6 +174,13 @@ err := sp.SetProperty(bacnet.PresentValue, objectmodel.NewRealFuncProperty(
   them until `Flush` or `Device.FlushWrites` passes them to the setter, when
   the device can take them (ASHRAE 135 H.2.1.1, H.2.1.5). See
   [slow and sleeping field devices](docs/object-model.md#slow-and-sleeping-field-devices).
+- A commandable object (an output, or a value created with
+  `NewCommandable...`) tells the application of each change of its effective
+  Present_Value with `OnPresentValueChange`. `SetWriteCheck` lets the
+  application refuse the writes of clients, `SetPresentValueLimits` bounds an
+  analog one, and `PrioritySlots` / `SetRelinquishDefault` let it save and
+  restore the priority array. See
+  [commandable objects](docs/object-model.md#commandable-objects).
 
 To define an object type of your own, embed `*objectmodel.ObjectBase`:
 

@@ -1,6 +1,8 @@
 package objectmodel
 
 import (
+	"math"
+
 	"github.com/REQUEA/bacnet"
 	"github.com/REQUEA/bacnet/internal/encoding"
 )
@@ -45,7 +47,7 @@ func NewCommandablePositiveIntegerValueObject(
 }
 
 func (pv *PositiveIntegerValueObject) GetPresentValue() uint32 {
-	return uint32(pv.GetProperty(bacnet.PresentValue).GetValue().(*encoding.Unsigned).Value())
+	return uint32Of(pv.GetProperty(bacnet.PresentValue).GetValue().(*encoding.Unsigned))
 }
 
 // SetPresentValue sets Present_Value, or commands v at DefaultPriority if the
@@ -83,4 +85,49 @@ func (pv *PositiveIntegerValueObject) OnPresentValueChange(f func()) error {
 	}
 	pv.cmd.setOnChange(f)
 	return nil
+}
+
+// SetWriteCheck registers f, which vets the writes of clients to
+// Present_Value and Relinquish_Default of a commandable object. See
+// WriteCheck. It returns ErrNotCommandable if the object is not commandable.
+func (pv *PositiveIntegerValueObject) SetWriteCheck(f WriteCheck) error {
+	if pv.cmd == nil {
+		return ErrNotCommandable
+	}
+	pv.cmd.setWriteCheck(f)
+	return nil
+}
+
+// PrioritySlots returns the Priority_Array of a commandable object: the
+// value commanded at each priority, from 1, nil where none is.
+func (pv *PositiveIntegerValueObject) PrioritySlots() ([16]*uint32, error) {
+	if pv.cmd == nil {
+		return [16]*uint32{}, ErrNotCommandable
+	}
+	return prioritySlots(pv.cmd, uint32Of), nil
+}
+
+// RelinquishDefault returns Relinquish_Default of a commandable object.
+func (pv *PositiveIntegerValueObject) RelinquishDefault() (uint32, error) {
+	if pv.cmd == nil {
+		var zero uint32
+		return zero, ErrNotCommandable
+	}
+	x := pv.cmd.relinquishDefault()
+	return uint32Of(x), nil
+}
+
+// SetRelinquishDefault sets Relinquish_Default of a commandable object,
+// Present_Value when no priority is commanded. The write check does not vet
+// it.
+func (pv *PositiveIntegerValueObject) SetRelinquishDefault(v uint32) error {
+	if pv.cmd == nil {
+		return ErrNotCommandable
+	}
+	return pv.cmd.setRelinquishDefault(newUnsigned(uint(v)))
+}
+
+// uint32Of returns an Unsigned as the 32 bits the object keeps, saturated.
+func uint32Of(u *encoding.Unsigned) uint32 {
+	return uint32(min(u.Value(), math.MaxUint32))
 }
